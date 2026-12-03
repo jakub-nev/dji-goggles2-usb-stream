@@ -1,0 +1,21 @@
+# DJI's own files: never publish
+*.apk
+analysis/
+work/extracted/
+work/tmp/
+work/ghidra/
+work/sw_checksum_disassembly.txt
+# replayed DJI app data
+esp32-aoa-test/clip.bin
+src/bridge_xiao/session.bin
+# raw recordings and debug output
+work/captures/
+# secrets and local settings
+work/.frida-token
+.frida-token
+.claude/settings.local.json
+# build output and environments
+.pio/
+work/venv/
+__pycache__/
+*.pyc
