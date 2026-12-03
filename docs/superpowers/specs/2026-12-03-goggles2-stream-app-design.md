@@ -2,6 +2,8 @@
 
 Date: 2026-12-03. Status: **draft, waiting for the owner's approval.**
 
+Project location (shared by Windows and Linux on the owner's PC): the DATA drive, folder `Documents/dji-virtual-flight` (Linux: `/run/media/jakub/DATA/Documents/dji-virtual-flight`). GitHub: private `jakub-nev/dji-goggles2-usb-stream`.
+
 ## Intent
 
 Turn this project into an app FPV pilots can use to fly their PC simulator in stock DJI Goggles 2 with minimal effort. They install it, plug the goggles in with a USB-A to USB-C cable, start the simulator, and see it in the goggles. No terminal, and no knowledge of resolutions, window sizes or protocols.
@@ -76,11 +78,13 @@ capture (GPU texture) → GPU scale/letterbox 1920×1080 + convert → NVENC →
 
 ### USB on Windows
 
-Windows needs a driver bound to interface 4 (MI_04) before user code can open it. goggles-bridge reuses DJI Assistant 2's libusb0 driver.
+Windows needs a driver bound to interface 4 (MI_04) before user code can open it. Pilots come in two groups, and **the app supports both** (owner's decision: "depends on if people have DJI Assistant on their computer"):
 
-**Proposed (the builder's/my call, to confirm):** the app offers one-click setup of the generic WinUSB driver for MI_04 only, the way Zadig does with libwdi, so pilots don't need DJI Assistant 2. If DJI's driver is already bound, use it if the USB library can, otherwise offer the switch. Record how to undo it, so DJI Assistant's firmware updates keep working.
+- **DJI Assistant 2 installed:** DJI's USB driver (libusb0-based, 5.0.0.7) is already bound. **Use it and don't replace it**, so DJI Assistant and its firmware updates keep working.
+  - goggles-bridge's documentation notes a quirk: DJI's x64 libusb0 DLL adds a 512-byte location field to the device structure, so a stock libusb0 binding misreads it. Verify this before relying on it.
+- **No DJI Assistant:** nothing is bound to MI_04. The app offers a one-click setup of the generic **WinUSB** driver for MI_04 only, the way Zadig does with libwdi. This needs admin rights once.
 
-**Risk:** replacing DJI's driver on MI_04 could affect DJI Assistant 2. Check this on the owner's PC before deciding.
+The app detects which case applies and explains it in one line. **Builder:** first check on the owner's PC which driver is bound (Device Manager or `pnputil /enum-devices /connected`) and pick a USB library that can open both libusb0.sys and WinUSB.
 
 ### App behaviour (owner agreed)
 
