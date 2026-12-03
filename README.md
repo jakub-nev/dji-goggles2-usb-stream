@@ -42,3 +42,9 @@ Other options:
 This project also worked on the 978-byte v1 video pieces for this port and on the frame-size limit. The [goggles-bridge](https://github.com/Ammaar-Alam/goggles-bridge) documentation describes the same and was used as a reference.
 
 Not affiliated with DJI. The repository contains no DJI app, firmware or binaries.
+
+## License
+
+Copyright (C) 2026 jakub-nev
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY: a bad stream can leave the goggles black until a power cycle. See [LICENSE](LICENSE).
