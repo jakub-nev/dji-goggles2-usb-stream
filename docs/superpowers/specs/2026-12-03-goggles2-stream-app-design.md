@@ -1,6 +1,6 @@
 # Goggles 2 Stream: app design
 
-Date: 2026-12-03. Status: **draft, waiting for the owner's approval.**
+Date: 2026-12-03. Status: **approved by the owner on 2026-12-03.** Plan, part 1: `docs/superpowers/plans/2026-12-03-goggles2-stream-windows-sender.md`.
 
 Project location (shared by Windows and Linux on the owner's PC): the DATA drive, folder `Documents/dji-virtual-flight` (Linux: `/run/media/jakub/DATA/Documents/dji-virtual-flight`). GitHub: private `jakub-nev/dji-goggles2-usb-stream`.
 
