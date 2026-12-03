@@ -19,3 +19,6 @@ work/.frida-token
 work/venv/
 __pycache__/
 *.pyc
+
+# Rust build output
+/target/
