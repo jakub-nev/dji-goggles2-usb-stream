@@ -1,0 +1,492 @@
+# Reverse Engineering Notes — DJI Virtual Flight Video Streaming Protocol
+
+Append-only log. Date every entry. Back every claim with evidence.
+
+---
+
+## 2025-01-XX Static Analysis Phase
+
+### APK Summary
+- Package: `com.dji.virtual_flight`, version 1.4.0
+- Engine: Unreal Engine 4.26 ( IMPLEMENT_MODULE_DJIEncoder, IMPLEMENT_MODULE_UnrealBridge )
+- Native ABI: armeabi-v7a only (32-bit ARM Thumb-2)
+- OBB: assets/main.obb.png (1.9 GB — game assets, ignored for protocol analysis)
+
+### Native Libraries Extracted
+
+| Library | Size | Role |
+|---|---|---|
+| libUE4.so | 140 MB | Game + DJIEncoder + DjiRemoteController |
+| libdjisdk_jni.so | 6.5 MB | JNI bindings (single USB entry: JNI_LoadUsbAccessory) |
+| libdjisdk_datalink.so | 1.1 MB | Transport layer: AOA, TCP, UDP, WiFi |
+| libunrealbridge.so | 53 KB | Bridge between UE4 and DJI datalink |
+| libavcodec.so | 12 MB | FFmpeg codecs (includes H.264 decoder; encoder is external) |
+| libx264_164.so | 1.5 MB | x264 H.264 encoder |
+| libmediandk.so | 16 KB | Android MediaCodec wrapper |
+
+### Evidence Source: libunrealbridge.so rodata (.rodata at 0xba20, 0x86f bytes)
+
+**VID/PID USB accessory filter strings:**
+- `#VID_2CA3&PID_1004#` — DJI Goggles 2 (base device ID)
+- `#VID_2CA3&PID_1020&MI_00#` / `&MI_02#` — alternate interface 0 and 2
+- `#VID_2CA3&PID_001F&MI_03#` / `&MI_04#` — another device, interfaces 3 and 4
+- `#VID_2CA3&PID_1006&MI_02#` / `&MI_04#` — yet another variant
+
+All VID 0x2CA3 = DJI Inc. PID suffixes distinguish different functional modes/interfaces.
+
+**Class structure (from demangled symbols):**
+```
+dji::unrealbridge::AsyncIO                      // abstract base
+  └── dji::unrealbridge::ServiceportAsyncIO     // concrete USB bridge
+        inherits: IServicePort, IDataLinkDataObserver,
+                IServicePortConnectionObserver, enable_shared_from_this
+
+dji::unrealbridge::GetAsyncIO(ServiceType, ServiceManifest const&) → shared_ptr<AsyncIO>
+dji::unrealbridge::InitUnrealBridge()
+dji::unrealbridge::UnInitUnrealBridge()
+```
+
+**ServiceportAsyncIO methods (evidence: symbol addresses 0x7381-0x9141):**
+| Method | Offset | Size | Args |
+|---|---|---|---|
+| Open() | 0x75e9 | 22 B | void |
+| Close() | 0x7459 | 104 B | void |
+| Write(buf, len) | 0x77f7 | 32 B | (const void*, unsigned int) |
+| Read(callback) | 0x74fd | 40 B | (callback: fn(ptr, uint)) |
+| GetServiceType() | 0x79a7 | 56 B | returns ServiceType |
+| Status() | 0x82d5 | 66 B | returns AsyncIOStatus |
+| SetStatusCallback(cb) | 0xdb84 | 48 B | (void*, function<void(AsyncIOStatus)>) |
+| OnServicePortAdded(id, port) | 0x7ae1 | 66 B | (string id, shared_ptr<IServicePort>) |
+| OnServicePortRemoved(id, port) | 0x7c05 | 48 B | (string id, shared_ptr<IServicePort>) |
+| OnRecvData(id, seq, buffer) | 0x7c81 | 124 B | (string id, int, const Buffer&) |
+| OnRecvMediaData(type, id, seq, buffer) | 0x79a7 | 56 B | (MediaStreamType, string id, u8, const Buffer&) |
+| OnRecvCompositeData(id, buffer, seq) | 0x78fb | 56 B | (string id, const Buffer&, u8) |
+
+### Evidence Source: libdjisdk_datalink.so rodata (.rodata at 0xf6830, ~0xe2a5 bytes)
+
+**ServicePortFactory (static analysis of .text + rodata):**
+```cpp
+// Called once at app init
+dji::core::ServicePortFactory::Initialize();
+
+// Get AOA port (VID/PID filtered by Android AOA framework → /dev/usb_accessory)
+auto port = ServicePortFactory::GetInstance()->GetServicePort(ServicePortType_AOA);
+
+// Wire up observers
+port->SetDataObserver(weak_ptr<IDataLinkDataObserver>);       // general data callbacks
+port->SetConnectionObserver(weak_ptr<IServicePortConnectionObserver>);  // connect/disconnect
+port->SetConnectionVideoObserver(weak_ptr<IServicePortConnectionVideoObserver>);  // video events
+```
+
+**AoaServicePort::Impl — key methods (from symbols):**
+| Method | Offset | Size | Args |
+|---|---|---|---|
+| Start() | 0x753 | 156 B | starts USB datalink manager, spawns read/write threads |
+| Stop() | 0x88b | 16 B | stops threads |
+| SendData(datalink_id, data*, size) | 0xad5 | 404 B | core send function |
+| AddDevice(DjiBaseDevInfo*) | 0xe9d | 1052 B | device discovered callback |
+| RemoveDevice(DjiBaseDevInfo*) | 0x315 | 396 B | device removed |
+| FindDevice(id) | 0x54d | 132 B | lookup by datalink_id string |
+| GetDevice(id) | 0x4b3 | 98 B | get active device info |
+| PrintRate(id) | 0x95d | 560 B | bandwidth reporting callback |
+| Initialize() | 0x65d | 14 B | setup internals |
+
+**Log strings reveal data flow:**
+```
+"start usb datalinmgr"              // Start() begins
+"Aoa-ServicePort]SendData pinfo is null,datalink_id:"  // checks port info exists
+"[Aoa-ServicePort]SendData buf_send_size + pinfo->buffer_out_len > buffer_out_size"  // overflow check
+"Unity UsbDatalinkMgr::onDeviceAdd model_name ="     // device connected (has model name!)
+"UsbDatalinkMgr::fd"               // tracks USB file descriptor
+"g_pModuleMediator->OnDataLinkAdded start->datalink_id:"  // registers with mediator
+"Aoa-ServicePort]get data error back to normal"  // recovery from errors
+"[AOA] Rate: MB/s KB/s"            // throughput monitoring
+```
+
+**Device tracking (static analysis):**
+`std::map<std::string datalink_id, shared_ptr<AoaServicePortInfo>>` — maps each device by ID.
+AoaServicePortInfo stores: string + unsigned long long (likely model + firmware or serial).
+
+**Transport options:**
+- `ServicePortType_AOA` — USB accessory (primary for goggles)
+- `ServiceType_WIFI` — WiFi datalink (OcuSync etc.)
+- TcpServicePort — TCP transport (127.0.0.1 default, separate cmd/video ports)
+- UdpSocketForVideo — UDP video streaming
+- LocalSocketForVideo — Android local socket (`/dev/socket/...`)
+- WifiServicePort — WiFi datalink
+
+**Component/Service types from rodata:**
+Camera, Gimbal, Battery, FlightController, RemoteController, Airlink, Payload, Datalink, Shoot, Record, Media, Playback, Thermal, Control, Calibrate, Voltage, Temperature, Channel, RCMode, SecondaryVideo, WifiLink, OcuSyncLink, LBAirLink, QXRTK, BaseStation, ProductConnect, ProductDisconnect
+
+These are the `datalink_id` values that SendData can target.
+
+**FEC (Forward Error Correction):**
+Jerasure library included: Cauchy and Reed-Solomon erasure coding matrices.
+Used for video stream resilience — FEC packets generated from data blocks.
+Evidence: `cauchy_*_coding_matrix`, `gf_*`, `jerasure_matrix_encode()`, `w=8/16/32` GF operations.
+
+**Authentication/Crypto (libtomcrypt):**
+RSA verify, HMAC, `dji_image_verify`, `invalid auth key: 0x%08x` referenced in QWEN.md.
+Present as static references in libdjisdk_datalink.so but not directly visible in rodata strings.
+
+### Evidence Source: libUE4.so
+
+**DJI integration (symbol cross-references):**
+```cpp
+// UE4 calls into unrealbridge to get async IO for datalink
+dji::unrealbridge::GetAsyncIO(ServiceType, ServiceManifest const&)  // UND symbol
+dji::unrealbridge::InitUnrealBridge()  // called once
+dji::unrealbridge::UnInitUnrealBridge()  // cleanup
+
+// UE4 has its own DJI classes:
+IMPLEMENT_MODULE_DJIEncoder         // video encoder module
+IMPLEMENT_MODULE_UnrealBridge       // bridge module
+IMPLEMENT_MODULE_DjiRemoteController // stick/data module
+```
+
+**Video codec support:**
+- `AMediaCodec_*` — Android hardware encoder (H.264 via `video/avc`)
+- `x264_encoder_open_164`, `x264_param_default_preset`, `x264_param_apply_profile` — software fallback
+- Audio: Opus, AAC codecs present
+- FFmpeg libs included for any software fallback
+
+**VideoStreamIQMsg (from libdjisdk_datalink.so):**
+```cpp
+dji::sdk::VideoStreamIQMsg::FromJson(string) → configuration
+dji::sdk::CameraVideoStream::FromJson(string)
+dji::sdk::CameraVideoStreamTypeMsg::FromJson(string)
+```
+These JSON-parsable messages carry camera/encoder settings (resolution, bitrate, etc.).
+
+### Data Flow Summary (from static analysis)
+
+```
+UE4 Render → DJIEncoder module → AMediaCodec(H.264) or x264
+  ↓
+AMediaCodec_dequeueOutputBuffer → Buffer with H.264 NAL units
+  ↓
+ServiceportAsyncIO::Write() [via GetAsyncIO(Media, manifest)]
+  ↓
+dji::core::AoaServicePort::Impl::SendData(datalink_id, data, size)
+  ↓
+DJI internal framing (unknown format — NEEDS DYNAMIC ANALYSIS)
+  ↓
+Bulk OUT on /dev/usb_accessory → goggles
+
+Reverse path:
+goggles → Bulk IN → read thread → callback → OnRecvMediaData() / OnRecvData()
+```
+
+### Key Unresolved Questions
+
+1. **Wire framing:** What header does SendData add? (magic bytes, length, channel id, CRC?)
+2. **ServiceType enum values:** What numeric values map to what streams? (need source code)
+3. **MediaStreamType enum values:** VIDEO vs AUDIO vs DATA types?
+4. **Session handshake:** Who speaks first after AOA START? Version negotiation? Auth challenge?
+5. **Encoder settings:** Resolution, fps, profile, level — set at runtime via AMediaFormat, not visible statically
+6. **DUML presence:** DJI's internal command protocol starts with 0x55; not confirmed on USB wire
+7. **Encryption:** Is there an XOR cipher or other obfuscation on the transport layer?
+
+---
+
+### Next Steps (Dynamic Analysis Required)
+
+- Phase 5A: Frida script to intercept reads/writes on `/dev/usb_accessory`
+- Phase 5A: Hook AMediaCodec_configure to capture encoder settings
+- Phase 5A: Hook AoaServicePort::Impl::SendData to see pre-framing data + datalink_id strings
+- Phase 5A: Hook ServiceportAsyncIO::Write to see data just before wire transmission
+
+---
+
+## 2026-10-29 (note added 2026-10-31)
+
+No NOTES.md entry was written that day. The Phase 5A–5C capture analysis from 2026-10-28/29 is in PROTOCOL.md §5. Parts of it are wrong; see the 2026-10-30 entry and PROTOCOL.md §9.
+
+## 2026-10-30 Capture re-analysis and the PC-mode replay test
+
+- Re-parsed `captures/dji-v6-full.bin`: 11,547 records from a Frida hook on `AoaServicePort[::Impl]::SendData`, every record doubled because both symbols are hooked. Findings:
+  - bytes 4–5 of a video packet = packet length − 8, in 11,547/11,547 records;
+  - bytes 15–16 (repeated at 39–40) = u16 LE frame counter;
+  - the payload is standard H.264. The SPS at byte 67 is `67 42 00 28 da 01 e0 08 9f 95`: Baseline, level 4.0, 1920×1080 with crop from 1088, POC type 2, 1 reference frame. It is followed by a PPS and an IDR slice.
+  - PROTOCOL.md's "byte transformation", "AUD/SEI" and "pseudo-random field_a" readings are wrong (corrected in PROTOCOL.md §9).
+- App→goggles control packets are DUML v1. CRC8 uses init 0x77 with reflected poly 0x8C; CRC16 uses init 0x3692 with reflected poly 0x8408. Both checked against the capture.
+- `libunrealbridge.so` `_INIT_0` @0x16b20 builds the VID/PID → endpoint tables. Goggles 2's PC-mode PID 0x0020 isn't in them. The datalink has only the Wifi/Tcp/Aoa service ports, so the app never drives the goggles as a USB device.
+- PC-mode replay test (`scripts/replay_pc_mode.py`, owner-approved, byte-exact app packets): no picture. Logs: `captures/replay-pc-mode-20261030-114546.log`, `-115028.log`. IF3/5/6/7 time out; IF4 accepts the data and ignores it. Conclusion: a USB device-capable bridge is needed.
+
+## 2026-10-31 Raw wire capture, XIAO bridge spike, first video in the goggles
+
+- **Phone:** an Android phone, not rooted. The installed `com.dji.virtual_flight` is a repackaged debuggable build with Frida Gadget 17.23.3 listening on 0.0.0.0:27042 with a token. The token was taken from the app's own `libfrida-gadget.config.so` and stored in `work/.frida-token`, mode 600.
+- **Capture tool:** `scripts/capture_wire.py` + `scripts/capture-wire-v7.js` hook libc read/write/readv/writev on the fd whose link is `/dev/usb_accessory`. The hooks are passive. Captures are written in DJIWIRE1 format. Stop only with SIGINT: a forced stop crashed the app once (SIGSEGV 15:10:41).
+- **Capture `captures/wire-20261031-151408.bin` / `.log`** (124 s, from the session start, 4,469 records):
+  - the goggles' first ACK from 1c to the app's 00/00 ping is at record 262 (t = 10.486 s);
+  - the app reacts with REQ 02→3c 00/ff (rec 263) and 02→bc 00/4f (rec 265);
+  - the goggles send REQ 1c→02 0b/51 (rec 276), and the app replies 02→1c 0b/1a, payload `01 01 00 00` (rec 277);
+  - the first video packet is an 11,141 B IDR with frame counter 0 (rec 283, t = 11.236 s).
+
+  The app never ACKs the goggles' REQs. Details are in PROTOCOL.md §9.
+- **esp32-aoa-test runs** (XIAO ESP32-S3 acting as the phone):
+  - **Run 1** (`captures/esp32-goggles-20261031-144818.log`, open-loop clip): AOA handshake OK; the stream stopped after the first video frame.
+  - **Run 2** (`esp32-goggles-20261031-205051.log`, byte-exact replay of the wire capture with two gates): both gates opened, and the goggles ACKed 00/ff ("E3T ZV900 AC Feb 26 2025|12:39:57"), 00/4f and 0b/1a. Same stall after the first keyframe.
+- **Root cause of the stall:**
+  - The ESP32-S3 USB core counts at most 127 packets per transfer (GHWCFG3 PktSizeWidth code 3; SDK `soc/esp32s3/include/soc/usb_reg.h`).
+  - Arduino-esp32 2.0.14's TinyUSB `dcd_esp32sx.c` `dcd_edpt_xfer` writes `(packets << 19) | len` without clamping, as seen in the disassembly of `libarduino_tinyusb.a`.
+  - So IN transfers over 8,128 B were cut short and reported done. The fix is `PIECE_SIZE 8128`.
+- **Desk test** with `scripts/fake_goggles.py` (the PC plays the goggles): 50 s, 498 frames, in real time, every packet byte-identical to the app's (`captures/fake-goggles-*.txt`).
+- **Run 3 (fixed firmware, 21:06): the owner saw the app's replayed video in the goggles.** No serial log for this run: the UART wire was loose and `esp32-goggles-20261031-210513.log` is empty.
+- **Design and plan for step one** (the PC desktop in the goggles) approved: `docs/superpowers/specs/2026-10-31-pc-screen-to-goggles-design.md` and `docs/superpowers/plans/2026-10-31-pc-screen-to-goggles.md`.
+
+## 2026-10-31 Step-one Task 3 CHECKPOINT report (video packet header)
+
+Done:
+- Analysed every header byte of the app's 1,541 video packets: `scripts/analyze_video_header.py` on `captures/wire-20261031-151408.bin`.
+- Wrote the field table into PROTOCOL.md §9.5 and the encoder settings into §9.5a.
+- Built `src/common/video.py` (parser, builder, packer) and `src/common/h264.py`. Tests: `cd src && python3 -m unittest discover -s tests`, 14/14 OK at the time of this report.
+
+Confirmed:
+- Every byte 8–66 follows a rule that holds in all 1,541 packets (no "NO RULE").
+- Our packer rebuilds all 1,541 packets byte for byte from just the H.264 frame and the time value, with the counter starting at 0 (`test_packer_reproduces_every_session`).
+- Lengths at bytes 4, 11 and 55; header crc8 at byte 31; crc16 at the end.
+- The packet counter is at bytes 15–16, copied at 39–40.
+- The time field `t` at bytes 43–46 is Unix time in ms (slope 1000.0/s).
+- The stream is H.264 Baseline, level 4.0, 1920×1080, with 4-byte start codes and no AUD/SEI.
+
+Hypotheses (case 2: a rule reproduces the value, meaning unverified):
+- 14 constant bytes at 17–30, plus constants at 13–14, 32–35 and 47–54; they are copied unchanged.
+- t = epoch ms mod 2³². The capture start fits the wall clock to 48.7 s.
+- The split-frame flags (bytes 36, 37, 59) and "continuation t = t + 1" come from a **single** split frame.
+
+Next:
+- Re-run the analyzer and tests on the ≥15-min and 60 fps captures (Task 2).
+- Read the app's framing code statically (Step 8).
+- Meanwhile: link measurements and the bridge desk tests, which send nothing generated to the goggles.
+
+Need owner:
+- Review PROTOCOL.md §9.5/§9.5a and approve generated video packets going to the goggles.
+- Until then, only the app's own bytes go to the goggles.
+
+## 2026-11-01 Step-one Task 4: link measurements (desk only)
+
+Setup: XIAO with the link-test firmware (`src/bridge_xiao`, env linktest), Wi-Fi RSSI −42 dBm. The first attempt joined the wrong, distant network at −85/−90 dBm and stalled for seconds; the owner fixed the SSID. Tool: `src/tools/linktest.py`. Results files: `captures/linktest-20261101-000135.txt`, `-000404.txt`, `-000623.txt`.
+
+| link | throughput | round trip (echo) |
+|---|---|---|
+| Wi-Fi, idle | n/a | p50 3.7–4.1 ms, p99 9–20 ms, max 12–75 ms |
+| Wi-Fi sink (saturated) | 0.89–0.94 MB/s | p50 76–92 ms, p99 118–156 ms, max 0.36–1.2 s while saturated |
+| UART 3 Mbaud | 0.293 MB/s, 0 errors | n/a |
+| UART 4 Mbaud | 0.376 MB/s, 0 errors | n/a |
+
+Decision (plan Task 4 step 6): **Wi-Fi.** It carries about 2.4× the best clean UART rate, and its idle p99 echo is ≤ 50 ms. The saturated-link spikes come from deliberate queueing; real streaming sits near 0.3 MB/s with frame skipping. The Task 5/6 desk runs measure real delay.
+
+## 2026-11-01 Step-one Task 5: bridge desk runs (fake_goggles plays the goggles on the PC)
+
+Firmware: `src/bridge_xiao` env xiao. Session data: `session.bin` from wire-20261031-151408, whose start part is byte-identical to the goggles-proven clip.bin records 0–77. Logs: `captures/esp32-bridge-desk-*.log`; rig outputs: `captures/fake-goggles-*-run{A,B2,C2,D}.txt`.
+
+- **Finding and fix:** a USB port reset did not restart the bridge session. The goggles reconfigure within ~100 ms and the sender checked "open" only once a second, so runs B/C ran on run A's session. Fix: a USB epoch, bumped on every reset and every open; the session ends as soon as it changes. Rig check: `--reset` flags any video that arrives before the session start finished.
+- **A** (no sender, 60 s): both gates opened on the goggles' trigger bytes; the keep-alive loop ran (548×0e, 272×2d, 207×1c, 69×`60`); no video; every packet matches the app.
+- **B2** (fresh session + `push_capture --malformed-test`):
+  - the session restarted after the reset, and the sender waited for it;
+  - the bridge dropped a flipped-byte packet and a channel-0x49 packet, answering 2 NEED_KEYFRAME;
+  - every packet reaching the rig was the app's.
+- **C2** (app video at recorded timing, 120 s):
+  - first keyframe only after both gates;
+  - 1,668 frames, against ≈1,674 expected;
+  - longest pause 0.41 s, failed 0, queue 0, every packet matches the app.
+- **D** (app video as fast as possible, 30 s): end-to-end Wi-Fi → XIAO → USB averages **813 kB/s** (max 859, min 381) over 33 active seconds, failed 0.
+
+Step-one defaults: `--fps 14`, `--kbps` = min(2400, 0.7 × 813 × 8 = 4552) = **2400**.
+
+## 2026-11-01 Step-one Task 5 milestone report: app video through the new bridge, on the goggles
+
+Done:
+- XIAO with the bridge firmware plugged into the goggles in Virtual Flight mode.
+- The PC sent the app's own recorded video packets, unchanged, over Wi-Fi (`src/tools/push_capture.py`, recorded timing). Log: `captures/esp32-bridge-desk-*.log` (last session); sender output: `captures/push-capture-goggles-*.txt`.
+
+Confirmed:
+- The goggles ran the session start: both gates opened on their real replies.
+- The owner saw the video ("smooth ish").
+- Bridge stats over 81 two-second lines: goggles read on average 194 kB/s, queue ≤ 1, 0 failed transfers, no resets, no dropped packets. 32.3 MB of video delivered.
+
+Hypotheses:
+- The slight unevenness is the recording's own timing (~13.5 fps, uneven write times), not the bridge. Unverified.
+
+Next:
+- Task 2: long phone capture.
+- Task 3: re-check the header rules and get owner approval.
+- Task 6: desk run with our own encoder; after approval, the test pattern on the goggles.
+
+Need owner: the phone capture; the review of PROTOCOL.md §9.5.
+
+## 2026-11-01 Step-one Task 2: long capture; Task 3 re-check
+
+- **Capture** `captures/wire-20261101-010432.bin` / `.log` (434 MB; tool output `captures/capture-wire-run-*.txt`): one session with 17.3 min of video (52 s → 1,087 s), 19,738 video packets.
+  - It ended when the goggles' cable was unplugged: the app process ended, the gadget port closed, and Frida reported "connection-terminated". So no second session start was captured.
+  - No 60 fps capture yet. It's optional in the plan.
+- **New facts** (PROTOCOL.md §9.2): the app can start video before the goggles' 0b/51, and answers that later with 0b/1a bundled with pings. The app's one-byte write is `e0` in this session (it was `60` before).
+- **`src/tools/make_session.py`** now handles both orders. The 0b/1a packet is split out unchanged behind gate 2, and video waits for it, as in the first capture.
+  - `session.bin` is rebuilt from this capture: 118 start records, 8,210 keep-alive records looping every 1,034.6 s, so a 10-minute run never repeats.
+  - Flashed with `src/bridge_xiao/reflash.sh session`, no BOOT button. Desk check `captures/fake-goggles-*-session2.txt`: both gates, keep-alive including `e0`, every packet the app's.
+- **Task 3 re-check** across both captures (21,279 packets):
+  - every header byte still has a rule;
+  - the packer rebuilds all 21,279 byte for byte;
+  - the split-frame flags and "t + 1 on the continuation" hold in all 9 split frames (8 new, including keyframes);
+  - the largest packet is still 65,473 B;
+  - t fits the write times to within 9 ms.
+
+## 2026-11-01 Step-one Task 7: screen capture desk runs (desk rig, not the goggles)
+
+Sender: `python3 -m pc_sender --source screen`, using the GNOME ScreenCast portal, 14 fps, 2400 kbit/s. Outputs: `captures/pc-sender-*-screen*.txt`, `captures/fake-goggles-*-screen*.txt`.
+
+- **Run 1** (240 s; the owner clicked Share, moved windows ~1 min, then left the desktop idle ~1 min):
+  - the rig got 139–142 frames per 10 s throughout, including the idle minute (pipewiresrc keepalive + videorate work);
+  - one skip event at ~65 s: 15 frames skipped in total, recovered with an IDR;
+  - every video packet rebuilds exactly, every other packet is the app's;
+  - delay PC→rig p50 20.8 ms, p99 118.8 ms, max 423 ms. Screen frames are larger than the test pattern's: IDRs 30–38 KB.
+- **Run 2** (180 s, no prompt: the portal restore token in `~/.config/goggles-bridge/screencast-token` worked):
+  - delay per minute: p50 21.5 / 23.2 / 23.0 ms; p99 152.8 / 75.8 / 77.6 ms. Flat, no creep.
+  - One packet in minute 1 shows a 5.0 s delay, while the rig's longest arrival gap was 0.44 s. Unexplained; probably a matching artefact at session start, where counters restart. To watch.
+
+## 2026-11-01 Task 3 CHECKPOINT: owner approval
+
+- The owner approved sending packer-built video packets to the goggles ("sure", answering "Do you approve sending generated video to the goggles?").
+- The basis: the PROTOCOL.md §9.5 rules, which rebuild all 21,279 captured packets byte for byte.
+- Every other byte sent stays the app's own, from `session.bin`.
+- Next: the test pattern in the goggles (Task 6 Step 9), then the desktop (Task 7 Step 4), then the 10-minute run.
+
+## 2026-11-01 Step-one Task 6 Step 9: test pattern in the goggles (MILESTONE)
+
+- **Setup:** `python3 -m pc_sender --source test --bridge <xiao-ip>` (output `captures/pc-sender-20261101-024952-goggles-test.txt`). The XIAO was moved from the PC to the goggles while the sender ran; the serial log is `captures/esp32-bridge-desk-20261101-010705.log`.
+- **Owner:** "i see the test pattern".
+- **Bridge log:**
+  - AOA strings as before; START; accessory mode;
+  - gate 1 (ACK 1c 00/00) and gate 2 (REQ 1c 0b/51) passed; "session up";
+  - dropped 0 malformed / 0 not ready / 0 queue full; failed 0.
+- **Sender, goggles session only (54 s at the check):**
+  - 13.7–14.7 fps; queued=0 and failed=0 in every status line;
+  - skipped stayed at 246, all from the minutes on the PC desk with no USB reader;
+  - the test pattern needs only 6–14 kB/s.
+- **Goggles' messages** were the same kinds as in the app sessions (REQ 0e 09/43, 09/08, 09/75; bc 00/81; 1c 06/1e; 2e/3c 00/f1; …). Nothing new.
+- **Gap found:** the sender resets its packet counter to 0 whenever the bridge reports ready after a TCP reconnect, even if the goggles session didn't change.
+  - The app's counter starts at 0 once per session, so a mid-session restart is outside the documented rule.
+  - Until it's fixed, a new sender means a replug of the XIAO.
+
+## 2026-11-01 Step-one Task 7 Step 4: desktop in the goggles (MILESTONE), then a stall at 6.5 min
+
+- **Milestone:** the owner said "i see the desktop".
+  - Sender: `--source screen`, output `captures/pc-sender-20261101-025254-goggles-screen.txt`.
+  - It started after the XIAO was replugged, so the session was fresh: counter 0, both gates.
+- **Stall (owner: "it crashed"):** ~6.5 min in (~03:00:24), the goggles stopped reading the AOA bulk-IN endpoint.
+  - Bridge log `captures/esp32-bridge-desk-20261101-010705.log`: "goggles haven't read for N s" from line 9260 on; usb stuck at 48.3 MB; failed 0; epoch unchanged.
+  - The goggles stayed alive: USB stayed configured, and the periodic REQs (09/08, 09/75, 09/43, 00/81, 06/1e, 0b/51) kept coming.
+  - The ACK 1c 00/00 count stopped. That is expected, because the keep-alive pings were stuck behind the blocked write.
+  - 0e 09/11 came every 20 s after the stall. It also came before the session start, with no video, so it looks like a "no video" status: an effect, not the cause (meaning unknown).
+  - Before the stall: two short slowdowns, at ~373 s and ~389 s (skip → IDR → recovered); then at ~394 s skip → IDR → no more reads.
+- **Stream difference found** (scratchpad compare script; app = wire-20261101-010432, 19,730 AUs):
+
+  | | num_ref_frames | PPS default active refs | log2_max_frame_num | constraint flags | VUI |
+  |---|---|---|---|---|---|
+  | app | 1 | 1 | 4 | 0 | no |
+  | nvh264enc | 3 | 3 | 8 | 0xC0 | yes |
+
+  - The PPS also differs: nvh264enc has the deblocking-control flag, the app doesn't.
+  - Frame sizes are not the cause. Ours: P max 39.6 KB, IDR ≤ 32.5 KB. The app's: P max 75 KB, IDR max 128.6 KB.
+- **HYPOTHESIS (unverified):** the goggles' decoder is set up for the app's stream (1 reference frame). Our 3-reference stream eventually starves its buffers, so the decoder stops and the reader stops reading.
+- GStreamer's NVENC elements have no ref-frame control. openh264enc (installed) gives num_ref_frames 1, POC type 2 and Baseline 66.
+  - It differs from the app's stream in log2_max_frame_num (15), constraint flags (0xC0), VUI and the deblocking-control flag.
+  - It is single-threaded with one slice: test pattern at 36 fps on this Xeon; screen content is not measured yet.
+
+## 2026-11-01 Step-one Task 7: OpenH264 (one reference frame) and the IDR backlog fix, desk runs
+
+- **`pc_sender --encoder openh264`** is now the default; nvenc stays selectable.
+  - SPS on the wire (rig `--save-h264`): Baseline 66, level 40, 1920×1080, POC type 2, **num_ref_frames 1**, one slice per frame; nvh264dec decodes it.
+  - On the real screen it holds 14.0 fps; capture → encoded p50 78 ms, p99 216 ms (this includes videorate's one-frame hold).
+  - Its IDRs are larger: 55.9 KB on the desk runs, up to 118.6 KB on an idle desktop full of text. The app's own reach 128.6 KB.
+- **Desk run 1** (`captures/*-20261101-162731-screen-openh264.txt`): every packet rebuilt exactly, but each 55 KB IDR overran one frame time on the link (~0.9 MB/s).
+  - The sender skipped the next frame, and that forced another IDR: 2–3 cycles at 2–4 fps, twice in 150 s.
+  - With 118 KB IDRs this would loop at ~1 fps.
+- **Fix:** `LinkClient` allows up to 64 KB of backlog behind the socket buffer before skipping (was: nothing pending). The test `test_can_send_with_a_small_backlog_behind_a_big_frame` fails with the old rule and passes now; suite 34/34.
+- **Desk run 2** (`captures/*-20261101-163711-screen-openh264-run2.txt`):
+  - 0 skips once the session was up, 2,056 frames in 150 s, IDRs every 15 s as set;
+  - longest pause 0.44 s; every video packet rebuilds; every other packet is the app's.
+
+## 2026-11-04 Step-one Task 7: goggles run with OpenH264, ended by a display resolution change
+
+- The 2026-11-01 goggles run never started: that Claude session ended while the sender was still waiting for the XIAO to be unplugged. Today the owner saw black. The bridge log showed the goggles session up (`accessory open=1 ready=1`) with no PC connected (`client=0`); the black screen was simply no sender.
+- **Run** (`captures/pc-sender-20261104-164553-goggles-screen-openh264.txt`, bridge `captures/esp32-bridge-goggles-20261104-164532.log`), from 16:45:53 for 1 min 50 s:
+  - ~14 fps, failed 0, queued ≤ 1, usb bytes rising: the goggles read every frame;
+  - at 16:47:09–13 a big screen change ran at 230–469 kB/s, above the ~300 kB/s target. The sender skipped 43 frames and made 4 IDR requests over ~4 s, then recovered. This is an OpenH264 rate overshoot; not fixed yet.
+- **End:** the owner changed the display resolution in GNOME Settings (opened 16:47:28; owner: "i changed the display resolution").
+  - At 16:47:44 pipewiresrc failed with `not-negotiated` and the sender exited.
+  - The portal log: "Failed to close GNOME screen cast session: … Object does not exist at path /org/gnome/Mutter/ScreenCast/Session/u1". Mutter had already ended the session.
+- **CONFIRMED in mutter 50.1 source** (gitlab tag 50.1, the installed version):
+  - `src/backends/meta-screen-cast-monitor-stream.c`: `update_monitor()` returns FALSE when the shared monitor's logical rectangle changes; `on_monitors_changed()` then calls `meta_screen_cast_stream_close()`. Any resolution, scale or position change on the shared monitor ends the cast.
+  - GNOME's "stop sharing" ends it the same way. The DisplayConfig serial cannot tell the two apart: it is only bumped in `read_current_state` (hardware re-read), not when a config is applied (`meta_monitor_manager_rebuild`).
+- **Fix:** `pc_sender.capture.Capture`. When the pipeline fails, it compares GNOME's display layout (each monitor's current mode, each logical monitor's position/scale/rotation, from `org.gnome.Mutter.DisplayConfig.GetCurrentState`) with the layout when the cast opened.
+  - Changed → open a new cast through the portal (restore token, no dialog), keep the packet counter (same goggles session), wait for the new cast's IDR.
+  - Unchanged or unreadable → the error stands and the sender exits as before.
+  - `portal.open_screencast()` now closes the previous portal session and PipeWire fd first and uses a fresh session token.
+  - Tests `tests/test_capture.py` (3): RED (module missing), then GREEN. A live check opened, closed and reopened the real cast in one process: 0.04 s each, no dialog, 43 frames per 3 s, each starting with an IDR, fd reused (old one closed).
+- Still unverified: a reopen after a real resolution change (needs the owner to change it during a run). The 10-minute goggles run is still pending.
+- 17:25: the run2 sender (`captures/pc-sender-20261104-170002-goggles-screen-openh264-run2.txt`) never reached the bridge: "bridge: no status" for the whole 1500 s.
+  - The bridge serial log ends mid-line at 16:55:48 with no USB event on the PC; the XIAO lost power then (its power comes from the goggles). Cause unknown: goggles off or asleep, or the cable pulled; the owner has not said.
+  - The wait-for-unplug wrapper saw it already gone at 17:00:03 and started at once. Nothing was sent to the goggles.
+  - A run3 sender now waits up to 3 h for the XIAO to come back on Wi-Fi; its next session is fresh, so the counter starts at 0.
+- 20:26: the run3 sender gave up after 3 h; the XIAO never came back on Wi-Fi and the serial log stayed silent (still nothing after 16:55:48). Nothing was sent. Serial logger stopped. Pending: the 10-minute goggles run with openh264, and a live resolution change during a run to verify `Capture`.
+
+## 2026-12-03 Direct cable route: PC → Goggles 2 with no bridge board
+
+- **The owner wants no XIAO, ESP32 or Pi**: the PC should send straight to the goggles over a USB cable.
+- **Public proof**: github.com/Ammaar-Alam/goggles-bridge (GPL-3.0, Windows/macOS) streams to stock Goggles 2 in Virtual Flight. The PC is the USB host (USB-A→C cable; goggles = 2ca3:0020).
+  - We read its docs and code. **We did not copy it**: the owner wants our own version.
+- **Why our 2026-10-30 PC-mode replay showed nothing:** the cable and interface were right (IF4 accepted the bytes); the content was wrong.
+  - We sent the AOA-format video (mux / V2 / raw H.264) with almost no control traffic.
+  - Over this port the goggles want the handshake, then DUML **v1** video packets.
+- **Protocol, and where each piece comes from:**
+  - Our own capture wire-20261031-151408 already confirms the handshake. The app sent:
+    - heartbeat 00/00 → 1c, payload `000020000000`, ack 2;
+    - identity 00/ff → 3c, payload `00`;
+    - simulator mode 0b/1a → 1c, payload `01010000`;
+    - the goggles answered each with status 00.
+  - On the cable the sender is `0x2a` (type 10, index 1). The goggles already addressed 0x2a in the 2026-10-30 PC-mode logs.
+  - Video is v1 0b/53, 0x2a → 0x3c, ack 0. Each packet carries the app's own 32-byte video header (our packet bytes 35–66), then at most 978 H.264 bytes (v1's 10-bit length).
+  - `video_header()` reproduces bytes 35–66 of all 1,541 app packets (tests/test_usb_link.py).
+  - Credit: the video command `0b 53` (PROTOCOL.md, bytes 32–33) and `0x2A` (PROTOCOL_PC_MODE.md) were already in this project's own notes from 2026-10-27, before goggles-bridge existed (2026-11-06).
+  - The owner says the 978-byte v1 repacking and the frame-size limit were also worked on with Qwen; that work isn't in the saved files. goggles-bridge's docs describe the same and served as the reference for this code: frames of ~65 KB or more left their goggles black until a power cycle, so we cap frames at 56 KB.
+- **Code:**
+  - `src/pc_sender/usb_link.py`: pyusb on interface 4 (bulk OUT 0x04, IN 0x85), same interface as LinkClient.
+  - `python3 -m pc_sender --bridge usb [--source screen]`; defaults become nvenc, 60 fps, 16 Mbit/s, which keeps frames near 33 KB.
+  - Frames over 56 KB are skipped like a busy link, then an IDR is requested.
+- **Pending:** the first run on the goggles. Test pattern first, then the desktop.
+- **19:31 MILESTONE: test pattern in the goggles over the plain cable, our own code.** Owner: "i see the ball".
+  - Goggles enumerated as `2ca3:0020` at 480 Mb/s through the PC's hub (3-10.3.2); interface 4 = ff/43/01, no kernel driver.
+  - Log `captures/pc-sender-20261203-193103-usb-test.txt`:
+    - connected → identity `E3T ZV900 AC Feb 26 2025|12:39:57` → "Virtual Flight session up";
+    - 60.0 fps, failed 0, skipped 3 (only before the first IDR); nvenc, 16 Mbit/s.
+- **19:33 MILESTONE: desktop in the goggles over the plain cable.** Owner: "yes I see my desktop".
+  - Log `captures/pc-sender-20261203-193243-usb-screen.txt`: `--source screen`, nvenc, 60 fps, 16 Mbit/s.
+  - 56–60 fps sent, 340–600 kB/s, failed 0, queued 0.
+  - A few skips/IDR requests in the first minute. The reason isn't logged yet; oversize frames (>56 KB) are suspected.
+  - 10-minute run in progress.
+- **19:36–20:20 Freezes and judder, debugged** (systematic; evidence via the new `--timing-log` frame/goggles trace and `--save-h264` recordings checked with ffmpeg freezedetect):
+  1. **Freezes of several seconds during fullscreen video were in the captured picture itself.** USB and goggles were fine: failed=0, the goggles answered throughout, the recorded stream repeated identical frames.
+     - Cause, in mutter 50.1 source: during direct scanout of a fullscreen window, a **monitor** cast records frames only into DMA-BUF streams; ours is shared memory.
+     - With an embedded cursor, scanout is refused while the pointer is over the monitor. YouTube hides the pointer, so the video froze, then played again when the mouse moved.
+     - DMA-BUF capture (glupload) read back **all black** on this NVIDIA 580 setup: tried 2D and external-oes textures, uncompressed modifiers only; GStreamer's pipewiresrc has no explicit sync. Reverted.
+     - The Looking Glass `Meta.add_debug_paint_flag(DISABLE_DIRECT_SCANOUT)` test didn't help, but it's unknown whether the command ran. (`MUTTER_DEBUG_PAINT=disable-direct-scanout` at login is untested.)
+     - **Fix: `--source window`.** Mutter records window casts on the window's own damage. Owner: "it doesnt freeze like before".
+  2. **Judder** ("jittery, not smooth"):
+     - Frames left in bursts: 12.6 ms apart, then a 57 ms gap; PTS were a perfect 16.67 ms grid.
+     - Pacing the sends made it **worse**: the backlog delayed each forced IDR by 7–16 frames. Reverted.
+     - The trace showed repeated identical frame sizes before each oversize (75–91 KB) frame, i.e. the capture stalled and then jumped.
+     - **Root cause:** a single-threaded CPU colour conversion of the 3440×1440 screen *before* scaling; the whole chain topped out at 61 frames/s.
+     - **Fix:** `videoscale n-threads=8` first, then `videoconvert n-threads=8`, with nvenc taking BGRx (GPU colour conversion): 91 frames/s on the same input. Pending: goggles check.
+  - At 20:12:47 the owner unplugged the goggles (EIO in the log is just that).
+- **20:30 RESULT: smooth.** Owner: "loks good now".
+  - Setup: monitor set to 1920×1080 by the owner, `--source window` on the browser window, 100 fps, 25 Mbit/s.
+  - Log `captures/pc-sender-20261203-*-usb-window-100fps.txt`: 99.7 fps sent, failed 0, frames avg 20.5 KB / max 37 KB, no oversize.
+  - With 1080p input the chain manages 265 frames/s; with 3440×1440 input only 87.
+  - A window cast keeps its starting size: after a resize the window is drawn into the top-left of the old-size picture. Restart the sender after resolution or window changes.
+  - USB defaults are now nvenc, 100 fps, 25000 kbit/s.
+  - Still open:
+    - a 10+ minute soak at 100 fps;
+    - the remaining send burstiness (5–32 ms intervals at 60 fps), not re-measured at 100 fps;
+    - GPU scaling (needs libnvrtc for cudaconvertscale) for full-ultrawide capture at 100 fps.
