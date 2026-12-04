@@ -524,3 +524,29 @@ Plan: `docs/superpowers/plans/2026-12-03-goggles2-stream-windows-sender.md` (par
   - a 5-sample desk check gave back-to-back new frames 10.2 ms apart.
   - Still to confirm on the goggles: a run with continuous motion reaching ~100 fps sent.
 - Also fixed: a dropped Session now lets go of the goggles; strict command-line options; `--window` skips the terminal and prints the window it matched; a message when the window is minimized; the driver script refuses an interface that already has another driver.
+
+## 2026-12-04 Windows app (part 2): owner's first run, fixes, DJI Assistant's driver
+
+Plan: `docs/superpowers/plans/2026-12-04-goggles2-stream-windows-app.md`, branch `windows-app`. App window (eframe/egui), driver setup, engine, installer (Inno Setup, per-user, 4.2 MB).
+
+- **Correction to the part-1 entry:** monitor 0 on this PC is **1920×1080** (WGC and `GetMonitorInfoW`, per-monitor DPI aware), not 3440×1440. The 3440×1440 came from the Linux notes.
+- **Fresh-PC run:** WinUSB removed from interface 4 (`pnputil /remove-device`), app installed from the setup exe.
+  - The owner got a picture using only the window. Owner, on the second try: "works now, top line turned green after set up".
+  - Fixed after the first try:
+    - the top line said "Plug in the goggles" before anything was chosen (no session ran without a choice);
+    - raising quality to 50 Mbit/s froze the picture: at 100 fps that means ~62 KB frames, all over the 56 KB cap. The quality ceiling is now `max_kbps(fps)` = 80 % of the cap (35.8 Mbit/s at 100 fps).
+- **"Maybe even 30 seconds" until the picture:** the goggles ignore the IDR sent right as the session comes up.
+  - The next one came from NVENC's frame-counted GOP (1,500 frames), which is 30 s on a still page encoded at ~50 fps. App log: IDRs at 09:31:16, :45 and 09:32:14; the owner's "now" right after the second.
+  - Fix: IDRs repeated 0.5 s and 1.5 s after session up, then every 15 s of clock time. After a restart, the owner answered "now" 11 s later, including the reply time.
+- **Closing the window** hid the app to the tray and it kept streaming (owner: "when I close the app, the video still runs in the goggless"). Owner's choice: Close quits; tray removed.
+- **Brave "quits" by hiding its window** and opens a new one later, so the picture froze on the old window. A hidden window now ends the capture and the engine finds the program's window again. Owner: "yes" (picture came back after reopening Brave).
+- **New goggles session after a settings change: refused.**
+  - After one fps change the goggles answered heartbeat and identity but refused simulator mode with **status d6**, every second for minutes, until a replug (`work/captures/goggles-stream-20261204-095226-app5.txt`). Whole-app restarts were accepted at once.
+  - HYPOTHESIS (unverified): the goggles keep the old session's simulator mode, and d6 means "already in a session".
+  - Fix: one session for the app's life; settings changes only restart capture and encoder. Eight fps changes afterwards, no refusal. Owner: "looks ok now".
+- **Capture-test hang:** releasing a WGC capture of a window owned by the releasing thread waits for that thread, which is blocked in the release. It was seen only in tests; the app captures other programs' windows. Test windows now run on their own message-loop thread.
+- **DJI Assistant 2 (Consumer Drones Series) V2.1.42**, installed at the owner's request:
+  - Source and signature: from `dl.djicdn.com` via DJI's download page; Authenticode valid, signed by "Shanghai Feilai Information Technology Co., Ltd." (GlobalSign EV).
+  - Driver: its `DriverSetup64.bat` adds INFs listing `VID_2CA3&PID_0020&MI_03`..`MI_07`. Interface 4 then got `oem52.inf` (provider libusb-win32, 5.0.0.7), service `libusb0_device`, kernel file `libusb0_device.sys` 1.2.6.0, with devices `\.\libusb0-0001..0005`.
+  - The app talks to that driver directly (`DeviceIoControl`, `driver_api.h` layout), never replacing it: handshake OK; 30 s of Brave with failed 0, dropped 0, PC delay p50 8.2 ms, USB write p50 0.23 ms (as WinUSB).
+  - Owner, starting the app from the Start menu with DJI's driver: "looks good".

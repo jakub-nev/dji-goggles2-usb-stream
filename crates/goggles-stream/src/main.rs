@@ -1,7 +1,18 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 //! goggles-stream: a Windows window or monitor in DJI Goggles 2 (Virtual Flight) over a USB-A to USB-C cable.
 //!
+//! Usage: goggles-stream                       the app window
 //! Usage: goggles-stream [--window TITLE | --monitor N] [--fps 100] [--kbps 25000] [--seconds S] [--trace FILE]
 //!        goggles-stream --handshake [--seconds S]   only the goggles session: prints its status lines
+/// println! that never panics: a window program's output can be a pipe its caller already closed
+/// (PowerShell doesn't wait for window programs), and printing must not take the stream down.
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), $($t)*);
+    }};
+}
+
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
@@ -9,10 +20,24 @@ mod convert;
 #[cfg(windows)]
 mod d3d;
 #[cfg(windows)]
+mod driver;
+#[cfg(windows)]
+mod engine;
+#[cfg(windows)]
+mod gui;
+#[cfg(windows)]
+mod libusb0;
+#[cfg(windows)]
 mod nvenc;
+#[cfg(windows)]
+mod settings;
+#[cfg(windows)]
+mod sources;
 #[cfg(windows)]
 mod stream;
 mod usb;
+#[cfg(windows)]
+mod view;
 
 use goggles::session::Session;
 use std::time::{Duration, Instant};
@@ -26,18 +51,53 @@ fn number<T: std::str::FromStr>(args: &[String], name: &str) -> Option<T> {
 }
 
 fn fail(msg: &str) -> ! {
-    eprintln!("goggles-stream: {msg}");
+    {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "goggles-stream: {msg}");
+    }
     std::process::exit(1);
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    {
+        if args.is_empty() {
+            if let Err(e) = gui::run() {
+                fail(&e);
+            }
+            return;
+        }
+        // a window-subsystem program has no console: borrow the terminal's for the command-line modes, but
+        // only when output isn't already going somewhere (a pipe or file): attaching then broke the pipe
+        use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
+        unsafe {
+            if GetStdHandle(STD_OUTPUT_HANDLE).is_ok_and(|h| h.is_invalid() || h.0.is_null()) {
+                let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+            }
+        }
+    }
     let seconds = number::<f64>(&args, "--seconds");
     if args.iter().any(|a| a == "--handshake") {
         return handshake(seconds.unwrap_or(10.0));
     }
     #[cfg(windows)]
-    if let Err(e) = options(&args).and_then(stream::run) {
+    if args.first().is_some_and(|a| a == "--driver-state") {
+        return out!("{:?}", driver::detect());
+    }
+    // the elevated half of the app's "Set up" button: report a failure in the given file
+    #[cfg(windows)]
+    if args.first().is_some_and(|a| a == "--setup-driver") {
+        if let Err(e) = driver::setup() {
+            if let Some(report) = args.get(1) {
+                let _ = std::fs::write(report, &e);
+            }
+            fail(&e);
+        }
+        return;
+    }
+    #[cfg(windows)]
+    if let Err(e) = options(&args).and_then(|o| stream::run(o, &stream::Control::default())) {
         fail(&e);
     }
     #[cfg(not(windows))]
@@ -66,11 +126,17 @@ fn options(args: &[String]) -> Result<stream::Options, String> {
             },
         }
     }
+    let fps = value(args, "--fps", |n: &u32| (1..=240).contains(n), "1 to 240")?.unwrap_or(100);
+    let max = goggles::duml::max_kbps(fps);
+    let kbps = value(args, "--kbps", |n: &u32| (500..=100_000).contains(n), "500 to 100000")?.unwrap_or(25_000.min(max));
+    if kbps > max {
+        return Err(format!("--kbps {kbps} makes frames too big for the goggles at {fps} fps (the picture would freeze): at most {max}"));
+    }
     Ok(stream::Options {
         window: flag(args, "--window").map(String::from),
         monitor: value(args, "--monitor", |_: &usize| true, "a monitor number")?.unwrap_or(0),
-        fps: value(args, "--fps", |n: &u32| (1..=240).contains(n), "1 to 240")?.unwrap_or(100),
-        kbps: value(args, "--kbps", |n: &u32| (500..=100_000).contains(n), "500 to 100000")?.unwrap_or(25_000),
+        fps,
+        kbps,
         seconds: value(args, "--seconds", |n: &f64| *n > 0.0, "a positive number")?,
         trace: flag(args, "--trace").map(String::from),
     })
@@ -82,7 +148,7 @@ fn handshake(seconds: f64) {
     while Instant::now() < end {
         session.poll(Instant::now());
         for m in session.take_messages() {
-            println!("goggles: {m}");
+            out!("goggles: {m}");
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -100,11 +166,14 @@ mod tests {
     #[test]
     fn options_reject_typos_and_impossible_values() {
         let o = options(&args(&["--window", "Brave", "--fps", "60"])).unwrap();
-        assert_eq!((o.window.as_deref(), o.fps, o.kbps), (Some("Brave"), 60, 25_000));
+        // 60 fps: the default 25 Mbit/s would be ~52 KB frames, so it drops to the ceiling
+        assert_eq!((o.window.as_deref(), o.fps, o.kbps), (Some("Brave"), 60, 21_504));
         // a typo must not quietly stream the whole desktop instead of one window
         assert!(options(&args(&["--windw", "Brave"])).unwrap_err().contains("--windw"));
         assert!(options(&args(&["--fps", "0"])).is_err());
         assert!(options(&args(&["--kbps", "5000000"])).is_err());
+        // over the goggles' frame-size limit for that frame rate: the stream would freeze
+        assert!(options(&args(&["--fps", "100", "--kbps", "50000"])).unwrap_err().contains("35840"));
         assert!(options(&args(&["--window"])).is_err(), "a flag without its value");
     }
 }

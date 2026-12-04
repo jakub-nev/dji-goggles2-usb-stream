@@ -22,6 +22,7 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, IsWindowVisible};
 use windows::core::{BOOL, Interface};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Source {
     Window(HWND),
     Monitor(HMONITOR),
@@ -37,6 +38,16 @@ pub struct CapturedFrame<'a> {
     pub time_100ns: i64,
     /// When Windows handed the newest frame to us (FrameArrived), on the qpc_100ns() clock.
     pub arrived_100ns: i64,
+}
+
+impl Drop for Capture {
+    /// Ends the capture now rather than at the last COM release, so a restarted stream starts clean.
+    /// Never capture a window of the dropping thread itself: releasing then waits for that thread and
+    /// deadlocks (seen in tests; the app only captures other programs' windows and monitors).
+    fn drop(&mut self) {
+        let _ = self._session.Close();
+        let _ = self.pool.Close();
+    }
 }
 
 /// Now on the clock Graphics.Capture uses: QPC, in 100 ns units.
@@ -59,6 +70,7 @@ pub struct Capture {
     pool_size: SizeInt32,
     closed: Arc<AtomicBool>,
     arrived: Arc<AtomicI64>,
+    window: Option<HWND>,
     wake: Receiver<()>, // one token per burst of arrivals since the last wait
     own: Option<ID3D11Texture2D>,
 }
@@ -112,6 +124,10 @@ impl Capture {
             pool_size,
             closed,
             arrived,
+            window: match source {
+                Source::Window(h) => Some(h),
+                Source::Monitor(_) => None,
+            },
             wake,
             own: None,
         })
@@ -124,7 +140,10 @@ impl Capture {
 
     /// The newest frame since the last call; Ok(None) if nothing new (a still or minimized window).
     pub fn latest(&mut self) -> Result<Option<CapturedFrame<'_>>, String> {
-        if self.closed.load(Ordering::SeqCst) {
+        // hidden counts as closed: Brave "quits" by hiding its window and opens a new one later (minimized
+        // windows are still visible, and just stop sending frames)
+        let hidden = self.window.is_some_and(|h| !unsafe { IsWindowVisible(h) }.as_bool());
+        if self.closed.load(Ordering::SeqCst) || hidden {
             return Err("the captured window was closed".into());
         }
         let mut newest = None;
@@ -132,6 +151,9 @@ impl Capture {
             newest = Some(frame);
         }
         let Some(frame) = newest else { return Ok(None) };
+        if frame.ContentSize().is_ok_and(|s| s.Width <= 0 || s.Height <= 0) {
+            return Ok(None); // nothing to show (and fit_rect would divide by zero)
+        }
         self.take(&frame).map(Some).map_err(|e| format!("capture failed: {e}"))
     }
 
@@ -325,15 +347,13 @@ mod tests {
         }
     }
 
-    unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        unsafe { DefWindowProcW(h, m, w, l) }
-    }
-
-    #[test]
-    fn window_resize_minimize_close() {
-        d3d::init_process();
-        let device = d3d::create_device().unwrap();
-        let hwnd = unsafe {
+    /// A visible 640x480 top-level window with the given title, owned by its own thread with a message
+    /// loop, as any app's window is. Captured from the window's own thread, releasing the capture can
+    /// deadlock (it waits for that thread, blocked in the release); the app only captures other programs.
+    /// Close it with close().
+    fn test_window(title: &'static str) -> HWND {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
             let instance = GetModuleHandleW(None).unwrap().into();
             let class = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
@@ -342,23 +362,53 @@ mod tests {
                 hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH((windows::Win32::Graphics::Gdi::COLOR_WINDOW.0 + 1) as _),
                 ..Default::default()
             };
-            RegisterClassW(&class);
-            CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("GogglesStreamCaptureTest"),
-                w!("goggles-stream capture test"),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                100,
-                100,
-                640,
-                480,
-                None,
-                None,
-                Some(instance),
-                None,
-            )
-            .unwrap()
-        };
+            RegisterClassW(&class); // a second registration fails harmlessly
+            let title = windows::core::HSTRING::from(title);
+            let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+            let hwnd = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("GogglesStreamCaptureTest"), &title, style, 100, 100, 640, 480, None, None, Some(instance), None)
+                .unwrap();
+            tx.send(hwnd.0 as isize).unwrap();
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+        HWND(rx.recv().unwrap() as _)
+    }
+
+    fn close(hwnd: HWND) {
+        unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
+    }
+
+    unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if m == WM_DESTROY {
+            unsafe { PostQuitMessage(0) }; // ends the window's thread
+        }
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+
+    #[test]
+    fn hidden_window_counts_as_gone() {
+        // Brave "quits" by hiding its window and opens a new one later: a hidden window must end the
+        // capture so the app looks for the program's window again, instead of freezing on the old one
+        d3d::init_process();
+        let device = d3d::create_device().unwrap();
+        let hwnd = test_window("goggles-stream hide test");
+        let mut cap = Capture::start(&device, Source::Window(hwnd)).unwrap();
+        assert!(poll_until(&mut cap, 2.0, |g| matches!(g, Ok(Some(_)))));
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        assert!(poll_until(&mut cap, 2.0, |g| matches!(g, Err(e) if e.contains("closed"))), "a hidden window is gone");
+        close(hwnd);
+    }
+
+    #[test]
+    fn window_resize_minimize_close() {
+        d3d::init_process();
+        let device = d3d::create_device().unwrap();
+        let hwnd = test_window("goggles-stream capture test");
         assert_eq!(find_window("GOGGLES-STREAM capture"), Some(hwnd), "found case-insensitively");
 
         let mut cap = Capture::start(&device, Source::Window(hwnd)).unwrap();
@@ -378,7 +428,7 @@ mod tests {
         }
         assert!(!poll_until(&mut cap, 1.0, |g| g.is_err()), "minimized is not an error");
 
-        unsafe { DestroyWindow(hwnd).unwrap() };
+        close(hwnd);
         assert!(poll_until(&mut cap, 2.0, |g| matches!(g, Err(e) if e == "the captured window was closed")));
     }
 }

@@ -15,6 +15,12 @@ pub const VIDEO_HEADER: usize = 32;
 /// Frames from ~65 KB up left the goggles black until a power cycle (goggles-bridge's docs).
 pub const MAX_FRAME: usize = 56_000;
 
+/// The highest bitrate whose frames stay under MAX_FRAME: the encoder sizes a frame to about kbps / fps
+/// (one-frame VBV), with 20% headroom for IDRs. Above it every frame is dropped and the picture freezes.
+pub fn max_kbps(fps: u32) -> u32 {
+    (MAX_FRAME as u64 * 8 * 8 / 10 * fps as u64 / 1000) as u32
+}
+
 /// Takes the complete, CRC-checked v1 packets off the front of buf, skipping garbage bytes.
 /// A partial packet at the end stays in buf.
 pub fn split_v1(buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
