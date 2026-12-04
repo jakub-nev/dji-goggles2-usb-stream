@@ -1,16 +1,13 @@
 //! The sender as something the app starts and stops: the part-1 loop on its own thread. It waits for
-//! its source and the goggles instead of giving up: a failed start is reported and retried every second.
+//! its source and the goggles instead of giving up: the source is looked up again every second, and a
+//! failed start is reported and retried.
+use crate::sources::{self, Choice};
 use crate::stream::{self, Control, Options, Status};
+use crate::usb;
+use goggles::session::Session;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-
-/// What to show. ponytail: stand-in until sources::Choice (part 2, Task 2).
-#[derive(Clone, Debug)]
-pub enum Choice {
-    Monitor(usize),
-    Window(String),
-}
 
 pub struct Engine {
     ctrl: Control,
@@ -22,19 +19,31 @@ impl Engine {
         let ctrl = Control::default();
         let c = ctrl.clone();
         let thread = std::thread::spawn(move || {
+            crate::d3d::init_process();
+            // one session for the engine's life: the goggles' status stays live while the source is away
+            let mut session = Session::new(Box::new(usb::open_goggles));
+            let o = Options { window: None, monitor: 0, fps, kbps, seconds: None, trace: None };
             while !c.stop.load(Ordering::SeqCst) {
-                let (window, monitor) = match &choice {
-                    Choice::Monitor(n) => (None, *n),
-                    Choice::Window(t) => (Some(t.clone()), 0),
-                };
-                let o = Options { window, monitor, fps, kbps, seconds: None, trace: None };
-                if let Err(e) = stream::run(o, &c) {
-                    let mut st = c.status.lock().unwrap();
-                    *st = Status { error: Some(e), ..Status::default() };
+                let found = sources::resolve(&choice, &sources::list()).map(|e| (e.source, e.label.clone()));
+                match found {
+                    Some((source, label)) => {
+                        if let Err(e) = stream::run_source(source, label, &o, &c, &mut session) {
+                            c.status.lock().unwrap().error = Some(e);
+                        }
+                    }
+                    None => {
+                        let mut st = c.status.lock().unwrap();
+                        (st.source, st.streaming, st.fps) = (None, false, 0.0);
+                    }
                 }
-                // retry in a second, but notice a stop at once
+                // look again in a second; keep the goggles' heartbeat and status going meanwhile
                 let until = Instant::now() + Duration::from_secs(1);
                 while Instant::now() < until && !c.stop.load(Ordering::SeqCst) {
+                    session.poll(Instant::now());
+                    session.take_messages();
+                    let mut st = c.status.lock().unwrap();
+                    (st.goggles, st.ready) = (session.message().to_string(), session.ready());
+                    drop(st);
                     std::thread::sleep(Duration::from_millis(20));
                 }
             }

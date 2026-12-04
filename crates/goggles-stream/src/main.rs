@@ -13,6 +13,10 @@ mod engine;
 #[cfg(windows)]
 mod nvenc;
 #[cfg(windows)]
+mod settings;
+#[cfg(windows)]
+mod sources;
+#[cfg(windows)]
 mod stream;
 mod usb;
 

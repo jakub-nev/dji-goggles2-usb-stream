@@ -120,10 +120,10 @@ fn trace_writer(path: &str) -> Result<SyncSender<String>, String> {
     Ok(tx)
 }
 
-/// Streams until `o.seconds` pass or `ctrl.stop` is set.
+/// The command line: finds the window or monitor in `o`, then streams until `o.seconds` pass or
+/// `ctrl.stop` is set.
 pub fn run(o: Options, ctrl: &Control) -> Result<(), String> {
     d3d::init_process();
-    let device = d3d::create_device().map_err(|e| format!("no Direct3D 11 GPU: {e}"))?;
     let (source, what) = match &o.window {
         Some(title) => {
             let hwnd = find_window(title).ok_or(format!("no visible window titled like {title:?}"))?;
@@ -131,10 +131,18 @@ pub fn run(o: Options, ctrl: &Control) -> Result<(), String> {
         }
         None => (Source::Monitor(monitor(o.monitor).ok_or(format!("no monitor {}", o.monitor))?), format!("monitor {}", o.monitor)),
     };
+    let mut session = Session::new(Box::new(usb::open_goggles));
+    run_source(source, what, &o, ctrl, &mut session)
+}
+
+/// Streams `source` to the goggles of `session` (kept by the caller across sources) until `o.seconds`
+/// pass or `ctrl.stop` is set.
+pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, session: &mut Session) -> Result<(), String> {
+    d3d::init_process();
+    let device = d3d::create_device().map_err(|e| format!("no Direct3D 11 GPU: {e}"))?;
     let mut capture = Capture::start(&device, source)?;
     let mut converter = Converter::new(&device)?;
     let mut encoder = Encoder::new(&device, EncoderSettings { fps: o.fps, kbps: o.kbps })?;
-    let mut session = Session::new(Box::new(usb::open_goggles));
     let mut flow = FlowControl::new(Duration::from_secs(1));
     let trace = o.trace.as_deref().map(trace_writer).transpose()?;
     println!("sending {what} at {} fps, {} kbit/s to the goggles over USB (Ctrl+C stops)", o.fps, o.kbps);
@@ -271,7 +279,6 @@ pub fn run(o: Options, ctrl: &Control) -> Result<(), String> {
             last_stat = now;
         }
     }
-    session.close();
     Ok(())
 }
 
