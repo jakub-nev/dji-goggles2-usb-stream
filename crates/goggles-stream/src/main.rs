@@ -2,7 +2,7 @@
 //! goggles-stream: a Windows window or monitor in DJI Goggles 2 (Virtual Flight) over a USB-A to USB-C cable.
 //!
 //! Usage: goggles-stream                       the app window
-//! Usage: goggles-stream [--window TITLE | --monitor N] [--fps 100] [--kbps 25000] [--seconds S] [--trace FILE] [--encoder auto|nvenc|mf]
+//! Usage: goggles-stream [--window TITLE | --monitor N] [--fps 100] [--kbps 25000] [--seconds S] [--trace FILE] [--encoder auto|nvenc|mf] [--picture fit|fill]
 //!        goggles-stream --handshake [--seconds S]   only the goggles session: prints its status lines
 /// println! that never panics: a window program's output can be a pipe its caller already closed
 /// (PowerShell doesn't wait for window programs), and printing must not take the stream down.
@@ -112,7 +112,7 @@ fn main() {
 /// (a mistyped --window would otherwise stream the whole desktop).
 #[cfg(windows)]
 fn options(args: &[String]) -> Result<stream::Options, String> {
-    const KNOWN: [&str; 7] = ["--window", "--monitor", "--fps", "--kbps", "--seconds", "--trace", "--encoder"];
+    const KNOWN: [&str; 8] = ["--window", "--monitor", "--fps", "--kbps", "--seconds", "--trace", "--encoder", "--picture"];
     for pair in args.chunks(2) {
         if !KNOWN.contains(&pair[0].as_str()) {
             return Err(format!("unknown option {:?} (options: {})", pair[0], KNOWN.join(" ")));
@@ -146,6 +146,11 @@ fn options(args: &[String]) -> Result<stream::Options, String> {
         encoder: match flag(args, "--encoder") {
             None => Default::default(),
             Some(v) => encoder::parse_pick(v).ok_or_else(|| format!("--encoder takes auto, nvenc or mf, not {v:?}"))?,
+        },
+        fill: match flag(args, "--picture") {
+            None | Some("fit") => false,
+            Some("fill") => true,
+            Some(v) => return Err(format!("--picture takes fit or fill, not {v:?}")),
         },
     })
 }
@@ -183,6 +188,14 @@ mod tests {
         // over the goggles' frame-size limit for that frame rate: the stream would freeze
         assert!(options(&args(&["--fps", "100", "--kbps", "50000"])).unwrap_err().contains("35840"));
         assert!(options(&args(&["--window"])).is_err(), "a flag without its value");
+    }
+
+    #[test]
+    fn options_pick_fit_or_fill() {
+        assert!(!options(&args(&[])).unwrap().fill, "Fit by default");
+        assert!(options(&args(&["--picture", "fill"])).unwrap().fill);
+        assert!(!options(&args(&["--picture", "fit"])).unwrap().fill);
+        assert!(options(&args(&["--picture", "stretch"])).unwrap_err().contains("fit or fill"));
     }
 
     #[test]

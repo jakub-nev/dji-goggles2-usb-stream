@@ -57,6 +57,8 @@ pub struct Options {
     pub seconds: Option<f64>,
     pub trace: Option<String>,
     pub encoder: Pick,
+    /// Fill the goggles' screen, cutting the source's edges, instead of black bars.
+    pub fill: bool,
 }
 
 /// When the frame just picked up counts as encoded, for the one-frame-per-period cap.
@@ -185,6 +187,7 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
     let device = d3d::create_device().map_err(|e| format!("no Direct3D 11 GPU: {e}"))?;
     let mut capture = Capture::start(&device, source)?;
     let mut converter = Converter::new(&device)?;
+    converter.fill = o.fill;
     let mut encoder = Encoder::open(&device, EncoderSettings { fps: o.fps, kbps: o.kbps }, o.encoder)?;
     let encoder_name = encoder.name();
     out!("encoder: {encoder_name}");
