@@ -149,7 +149,16 @@ mod tests {
         crate::d3d::init_process();
         let list = list();
         assert_eq!(list[0].choice, Choice::Monitor(0));
-        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_lowercase();
-        assert!(!list.iter().any(|e| matches!(&e.choice, Choice::Window { exe, .. } if exe.to_lowercase() == me)));
+        // by process, as list() does: other test processes of this same exe (capture tests) open windows too
+        let me = unsafe { GetCurrentProcessId() };
+        let ours = |e: &Entry| match e.source {
+            Source::Window(hwnd) => {
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+                pid == me
+            }
+            _ => false,
+        };
+        assert!(!list.iter().any(ours));
     }
 }

@@ -56,7 +56,11 @@ fn show_running_copy() {
 /// logged). Written by the window's thread, never the frame loop.
 fn log_line(time: &str, s: &Status, driver: &DriverState) -> String {
     let source = s.source.as_deref().unwrap_or("-");
-    let mut line = format!("{time} {driver:?} | {} | {source} | {:.0} fps | PC delay {:.1} ms", s.goggles, s.fps, s.delay_p50_ms);
+    let encoder = if s.encoder.is_empty() { String::new() } else { format!(" | {}", s.encoder) };
+    let mut line = format!("{time} {driver:?} | {} | {source}{encoder} | {:.0} fps | PC delay {:.1} ms", s.goggles, s.fps, s.delay_p50_ms);
+    if s.oversize > 0 {
+        line += &format!(" | {} frames too big", s.oversize);
+    }
     if let Some(e) = &s.error {
         line += &format!(" | error: {e}");
     }
@@ -287,6 +291,10 @@ impl eframe::App for App {
                 if q.changed() {
                     self.settings.kbps = mbit * 1000; // only the pilot's own change is saved
                 }
+                let encoder = self.engine.as_ref().map(|e| e.status().encoder).unwrap_or_default();
+                if !encoder.is_empty() {
+                    ui.label(format!("Encoder: {encoder}"));
+                }
                 let done = |r: &egui::Response| r.drag_stopped() || (r.changed() && !r.dragged());
                 if done(&fps) || done(&q) {
                     self.save();
@@ -324,7 +332,7 @@ impl eframe::App for App {
         }
         // room for the lines (a long one wraps), plus the list or Advanced while open. Fixed sizes: measuring
         // the panel's content fed back into the window size and grew it off the screen
-        let height = 190.0 + if self.picker.is_some() { 230.0 } else { 0.0 } + if self.advanced { 70.0 } else { 0.0 };
+        let height = 190.0 + if self.picker.is_some() { 230.0 } else { 0.0 } + if self.advanced { 92.0 } else { 0.0 };
         if (self.height - height).abs() > 1.0 {
             self.height = height;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(480.0, height)));
@@ -360,6 +368,15 @@ mod tests {
     }
 
     #[test]
+    fn log_line_counts_frames_too_big() {
+        // dropped as too big for the goggles: the reason for a frozen picture, in the log users attach
+        let s = Status { fps: 3.0, oversize: 12, ..Status::default() };
+        assert!(log_line("10:14:05", &s, &DriverState::WinUsb).ends_with(" | 12 frames too big"));
+        let s = Status { fps: 99.0, ..Status::default() };
+        assert!(!log_line("10:14:05", &s, &DriverState::WinUsb).contains("too big"));
+    }
+
+    #[test]
     fn log_line_has_what_support_needs() {
         let s = Status {
             goggles: "Virtual Flight session up".into(),
@@ -369,10 +386,12 @@ mod tests {
             fps: 99.6,
             delay_p50_ms: 6.24,
             error: None,
+            encoder: "NVIDIA NVENC".into(),
+            oversize: 0,
         };
         assert_eq!(
             log_line("10:14:05", &s, &DriverState::WinUsb),
-            "10:14:05 WinUsb | Virtual Flight session up | Liftoff — Liftoff.exe | 100 fps | PC delay 6.2 ms"
+            "10:14:05 WinUsb | Virtual Flight session up | Liftoff — Liftoff.exe | NVIDIA NVENC | 100 fps | PC delay 6.2 ms"
         );
         let e = Status { error: Some("capture failed".into()), ..Status::default() };
         assert!(log_line("10:14:06", &e, &DriverState::NoDriver).ends_with("| error: capture failed"));

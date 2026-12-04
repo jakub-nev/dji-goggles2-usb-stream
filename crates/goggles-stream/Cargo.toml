@@ -1,6 +1,6 @@
 [package]
 name = "goggles-stream"
-version = "0.2.1"
+version = "0.3.0"
 edition.workspace = true
 license.workspace = true
 description = "Streams a Windows window or monitor to DJI Goggles 2 in Virtual Flight over USB"
@@ -12,6 +12,7 @@ libloading = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+windows-core = "0.101" # named directly for #[implement] (Media Foundation event callback); already part of windows
 windows = { version = "0.101", features = [
     "Foundation",
     "Graphics",
@@ -27,15 +28,19 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media",
+    "Win32_Media_MediaFoundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
     "Win32_System_Performance",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",

@@ -13,7 +13,7 @@ use sys::*;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::core::Interface;
 
-
+#[derive(Clone, Copy)]
 pub struct EncoderSettings {
     pub fps: u32,
     pub kbps: u32,
@@ -226,6 +226,33 @@ mod tests {
         }
         let err = Encoder::new(&warp.unwrap(), EncoderSettings { fps: 100, kbps: 25_000 }).err().expect("must fail");
         assert!(err.contains("nvEncOpenEncodeSessionEx"), "{err}");
+    }
+
+    #[test]
+    fn nvenc_frames_follow_the_goggles_rules() {
+        // the baseline for the Media Foundation path (mf.rs): the same content, the same rules
+        let device = d3d::create_device().unwrap();
+        let mut conv = Converter::new(&device).unwrap();
+        let mut enc = Encoder::new(&device, EncoderSettings { fps: 100, kbps: 25_000 }).unwrap();
+        for seed in 0..=120 {
+            let nv12 = conv.convert(&d3d::blocks_bgra(&device, seed), 1920, 1080).unwrap().clone();
+            let au = app_layout(&enc.encode(&nv12, seed == 0).unwrap());
+            assert_eq!(goggles::h264::goggles_rules(&au), Ok(()), "frame {seed}");
+            assert!(au.len() <= goggles::duml::MAX_FRAME, "frame {seed}: {} bytes", au.len());
+        }
+    }
+
+    #[test]
+    fn nvenc_keyframes_fit_on_detailed_content() {
+        // the baseline for mf_keyframes_fit_on_detailed_content: NVENC's one-frame buffer holds keyframes down
+        let device = d3d::create_device().unwrap();
+        let mut conv = Converter::new(&device).unwrap();
+        let mut enc = Encoder::new(&device, EncoderSettings { fps: 100, kbps: 25_000 }).unwrap();
+        for seed in 0..40 {
+            let nv12 = conv.convert(&d3d::blocks_bgra_sized(&device, seed, 16), 1920, 1080).unwrap().clone();
+            let au = app_layout(&enc.encode(&nv12, seed % 10 == 0).unwrap());
+            assert!(au.len() <= goggles::duml::MAX_FRAME, "frame {seed}: {} bytes", au.len());
+        }
     }
 
     #[test]

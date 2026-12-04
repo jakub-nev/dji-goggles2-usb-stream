@@ -2,8 +2,6 @@
 
 Stream your Windows or Linux desktop, or one app window such as an FPV simulator, straight into stock DJI Goggles 2. It uses a plain USB-A to USB-C cable and the goggles' DJI Virtual Flight mode, with no phone and no bridge board.
 
-Started on 27 October 2026 as an independent reverse-engineering project.
-
 ## Windows: Goggles 2 Stream
 
 1. Download `Goggles2Stream-setup.exe` from [Releases](https://github.com/jakub-nev/dji-goggles2-usb-stream/releases/latest) and run it (no admin rights needed). The installer isn't code-signed yet, so Windows may show **Windows protected your PC**: click **More info**, then **Run anyway**. Then start **Goggles 2 Stream** from the Start menu.
@@ -16,12 +14,15 @@ Closing the window stops streaming; minimize it to keep streaming while you fly.
 Requirements:
 
 - Windows 10 2004 or newer, 64-bit.
-- An NVIDIA graphics card, GTX 900 series or newer, with driver 531.61 or newer. Support for AMD and Intel graphics is in progress.
+- A graphics card with a hardware H.264 encoder:
+  - NVIDIA GTX 900 series or newer, with driver 531.61 or newer (tested);
+  - AMD or Intel, through Windows' own hardware encoder (should work, but untested: please report how it goes in an issue and attach `%APPDATA%\Goggles2Stream\log.txt`).
+  - On laptops with two graphics chips, the app uses the more powerful one. **Advanced** shows which encoder it uses.
 - DJI Goggles 2. Other goggles (Integra, Goggles 3) are untested.
 
-The same program has command-line modes for developers, listed at the top of `crates/goggles-stream/src/main.rs`. Run them from cmd or Git Bash: PowerShell doesn't wait for window programs, so their output is lost there.
+The same program has command-line modes for developers, listed at the top of `crates/goggles-stream/src/main.rs`. Run them from cmd or Git Bash: PowerShell doesn't wait for window programs, so their output is lost there. `--encoder auto|nvenc|mf` forces an encoder (`mf` is Windows' own hardware encoder, the AMD and Intel path).
 
-Building: `cargo build --release -p goggles-stream`, then `ISCC /DAppVersion=0.2.1 installer\goggles2stream.iss` (Inno Setup 6) for the installer.
+Building: `cargo build --release -p goggles-stream`, then `ISCC /DAppVersion=0.3.0 installer\goggles2stream.iss` (Inno Setup 6) for the installer.
 
 ## Linux (Python reference)
 

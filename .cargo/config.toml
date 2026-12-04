@@ -1,0 +1,4 @@
+# The C runtime linked into the exe: VCRUNTIME140.dll isn't part of Windows, and a PC without the Visual C++
+# redistributable couldn't start the app.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -2,7 +2,7 @@
 //! goggles-stream: a Windows window or monitor in DJI Goggles 2 (Virtual Flight) over a USB-A to USB-C cable.
 //!
 //! Usage: goggles-stream                       the app window
-//! Usage: goggles-stream [--window TITLE | --monitor N] [--fps 100] [--kbps 25000] [--seconds S] [--trace FILE]
+//! Usage: goggles-stream [--window TITLE | --monitor N] [--fps 100] [--kbps 25000] [--seconds S] [--trace FILE] [--encoder auto|nvenc|mf]
 //!        goggles-stream --handshake [--seconds S]   only the goggles session: prints its status lines
 /// println! that never panics: a window program's output can be a pipe its caller already closed
 /// (PowerShell doesn't wait for window programs), and printing must not take the stream down.
@@ -22,11 +22,15 @@ mod d3d;
 #[cfg(windows)]
 mod driver;
 #[cfg(windows)]
+mod encoder;
+#[cfg(windows)]
 mod engine;
 #[cfg(windows)]
 mod gui;
 #[cfg(windows)]
 mod libusb0;
+#[cfg(windows)]
+mod mf;
 #[cfg(windows)]
 mod nvenc;
 #[cfg(windows)]
@@ -108,7 +112,7 @@ fn main() {
 /// (a mistyped --window would otherwise stream the whole desktop).
 #[cfg(windows)]
 fn options(args: &[String]) -> Result<stream::Options, String> {
-    const KNOWN: [&str; 6] = ["--window", "--monitor", "--fps", "--kbps", "--seconds", "--trace"];
+    const KNOWN: [&str; 7] = ["--window", "--monitor", "--fps", "--kbps", "--seconds", "--trace", "--encoder"];
     for pair in args.chunks(2) {
         if !KNOWN.contains(&pair[0].as_str()) {
             return Err(format!("unknown option {:?} (options: {})", pair[0], KNOWN.join(" ")));
@@ -139,6 +143,10 @@ fn options(args: &[String]) -> Result<stream::Options, String> {
         kbps,
         seconds: value(args, "--seconds", |n: &f64| *n > 0.0, "a positive number")?,
         trace: flag(args, "--trace").map(String::from),
+        encoder: match flag(args, "--encoder") {
+            None => Default::default(),
+            Some(v) => encoder::parse_pick(v).ok_or_else(|| format!("--encoder takes auto, nvenc or mf, not {v:?}"))?,
+        },
     })
 }
 
@@ -175,5 +183,13 @@ mod tests {
         // over the goggles' frame-size limit for that frame rate: the stream would freeze
         assert!(options(&args(&["--fps", "100", "--kbps", "50000"])).unwrap_err().contains("35840"));
         assert!(options(&args(&["--window"])).is_err(), "a flag without its value");
+    }
+
+    #[test]
+    fn options_pick_the_encoder() {
+        use crate::encoder::Pick;
+        assert_eq!(options(&args(&[])).unwrap().encoder, Pick::Auto);
+        assert_eq!(options(&args(&["--encoder", "mf"])).unwrap().encoder, Pick::Mf);
+        assert!(options(&args(&["--encoder", "foo"])).unwrap_err().contains("auto, nvenc or mf"));
     }
 }

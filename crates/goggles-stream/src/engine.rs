@@ -41,7 +41,7 @@ impl Engine {
             while !c.stop.load(Ordering::SeqCst) {
                 c.restart.store(false, Ordering::SeqCst);
                 let Params { choice, fps, kbps } = p.lock().unwrap().clone();
-                let o = Options { window: None, monitor: 0, fps, kbps, seconds: None, trace: None };
+                let o = Options { window: None, monitor: 0, fps, kbps, seconds: None, trace: None, encoder: Default::default() };
                 // without a choice the engine only watches the goggles, for the app's top line
                 let found = choice.as_ref().and_then(|ch| sources::resolve(ch, &sources::list()).map(|e| (e.source, e.label.clone())));
                 match found {
