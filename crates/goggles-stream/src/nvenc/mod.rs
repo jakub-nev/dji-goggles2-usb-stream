@@ -1,6 +1,6 @@
 //! NVENC fed D3D11 NV12 textures, with the goggles' stream settings (spec "Stream"):
 //! H.264 Baseline, 1920x1080, one reference frame, one slice, no B-frames, SPS/PPS before every IDR,
-//! CBR with a one-frame VBV, an IDR every 15 s plus on demand. Synchronous: one frame in, one AU out.
+//! CBR with a one-frame VBV, IDRs only when asked (the sender schedules them). Synchronous: one frame in, one AU out.
 mod guids;
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unused_imports, clippy::all)]
 mod sys;
@@ -13,7 +13,6 @@ use sys::*;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::core::Interface;
 
-const GOP_SECONDS: u32 = 15;
 
 pub struct EncoderSettings {
     pub fps: u32,
@@ -87,7 +86,8 @@ impl Encoder {
         call!(me.api, enc, nvEncGetEncodePresetConfigEx(
             enc, NV_ENC_CODEC_H264_GUID, NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &mut preset))?;
         let mut cfg = preset.presetCfg;
-        let gop = GOP_SECONDS * s.fps;
+        // IDRs only when asked: the sender schedules them by clock time (stream::idr_due)
+        let gop = u32::MAX; // NVENC_INFINITE_GOPLENGTH
         let bits = s.kbps * 1000;
         cfg.profileGUID = NV_ENC_H264_PROFILE_BASELINE_GUID;
         cfg.gopLength = gop;
