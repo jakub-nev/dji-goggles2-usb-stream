@@ -12,6 +12,8 @@ pub const SIM_MODE: Cmd = (0x0B, 0x1A);
 pub const VIDEO: Cmd = (0x0B, 0x53);
 
 pub const VIDEO_HEADER: usize = 32;
+/// Frames from ~65 KB up left the goggles black until a power cycle (goggles-bridge's docs).
+pub const MAX_FRAME: usize = 56_000;
 
 /// Takes the complete, CRC-checked v1 packets off the front of buf, skipping garbage bytes.
 /// A partial packet at the end stays in buf.
