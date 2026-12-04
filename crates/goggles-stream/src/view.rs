@@ -44,7 +44,6 @@ pub fn name(choice: &Choice) -> String {
 pub fn lines(status: &Status, driver: &DriverState, choice: Option<&Choice>, running: bool) -> Vec<Line> {
     let goggles = match driver {
         DriverState::NoDriver | DriverState::WinUsbNoGuid => line(Dot::Red, "USB driver needed for the goggles", Some(Button::SetUpDriver)),
-        DriverState::Dji(_) => line(Dot::Red, "DJI Assistant's USB driver found: not supported yet", None),
         DriverState::Other(s) => line(Dot::Red, format!("The goggles' USB interface uses another driver ({s})"), None),
         _ if status.ready => line(Dot::Green, "Goggles 2 connected · Virtual Flight", None),
         _ if status.goggles.contains("open More > DJI Virtual Flight") => {
@@ -141,6 +140,14 @@ mod tests {
         for d in [DriverState::NoDriver, DriverState::WinUsbNoGuid] {
             assert_eq!(lines(&s, &d, None, true)[0], line(Dot::Red, "USB driver needed for the goggles", Some(Button::SetUpDriver)));
         }
+    }
+
+    #[test]
+    fn lines_with_djis_driver() {
+        // DJI Assistant's driver is used as it is: the goggles line follows the session
+        let s = Status { goggles: "Virtual Flight session up".into(), ready: true, ..Status::default() };
+        let l = lines(&s, &DriverState::Dji("libusb0_device".into()), None, true);
+        assert_eq!(l[0], line(Dot::Green, "Goggles 2 connected · Virtual Flight", None));
     }
 
     #[test]
