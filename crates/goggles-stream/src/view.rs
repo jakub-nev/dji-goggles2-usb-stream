@@ -51,7 +51,11 @@ pub fn lines(status: &Status, driver: &DriverState, choice: Option<&Choice>, run
             line(Dot::Yellow, "Goggles 2 connected · open More > DJI Virtual Flight", None)
         }
         _ if status.goggles.starts_with("can't open") => line(Dot::Red, format!("Goggles 2: {}", status.goggles), None),
-        _ if status.goggles.starts_with("connected") || status.goggles.starts_with("identity") || status.goggles == "heartbeat lost" => {
+        _ if status.goggles.starts_with("connected")
+            || status.goggles.starts_with("identity")
+            || status.goggles.starts_with("simulator mode refused")
+            || status.goggles == "heartbeat lost" =>
+        {
             line(Dot::Yellow, "Goggles 2 connected · waiting for Virtual Flight", None)
         }
         _ => line(Dot::Grey, "Plug in the goggles (USB-A to USB-C cable)", None),

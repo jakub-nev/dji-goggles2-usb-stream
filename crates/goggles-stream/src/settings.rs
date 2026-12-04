@@ -48,9 +48,16 @@ impl Settings {
         Settings {
             choice,
             fps,
-            kbps: kbps.min(goggles::duml::max_kbps(fps)), // more would freeze the picture
+            kbps,
             other: pairs.into_iter().filter(|(k, _)| !KNOWN.contains(&k.as_str())).collect(),
         }
+    }
+
+    /// The quality to stream with: the saved one, held under the frame-size ceiling of the frame rate
+    /// (more would freeze the picture). Kept apart from `kbps`, so trying a lower frame rate doesn't lower
+    /// the saved quality for good.
+    pub fn kbps_to_use(&self) -> u32 {
+        self.kbps.min(goggles::duml::max_kbps(self.fps))
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -93,6 +100,16 @@ mod tests {
     }
 
     #[test]
+    fn a_lower_frame_rate_does_not_lower_the_saved_quality() {
+        // trying 30 fps caps the quality at ~10 Mbit/s for that rate; going back to 60 must not keep 10
+        let s = Settings { fps: 30, kbps: 25_000, ..Settings::default() };
+        assert_eq!(s.kbps_to_use(), 10_752);
+        let back = Settings { fps: 60, ..s };
+        assert_eq!(back.kbps_to_use(), 21_504);
+        assert_eq!(Settings { fps: 100, ..back }.kbps_to_use(), 25_000);
+    }
+
+    #[test]
     fn quality_is_held_under_the_frame_cap() {
         // 25 Mbit/s at 60 fps would make ~52 KB frames: right at the goggles' limit
         let p = temp("quality");
@@ -100,11 +117,11 @@ mod tests {
         std::fs::write(&p, "fps=60
 kbps=25000
 ").unwrap();
-        assert_eq!(Settings::load(&p).kbps, 21_504);
+        assert_eq!(Settings::load(&p).kbps_to_use(), 21_504);
         std::fs::write(&p, "fps=100
 kbps=50000
 ").unwrap();
-        assert_eq!(Settings::load(&p).kbps, 35_840);
+        assert_eq!(Settings::load(&p).kbps_to_use(), 35_840);
     }
 
     #[test]

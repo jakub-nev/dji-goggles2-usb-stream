@@ -15,6 +15,7 @@ struct FakeGoggles {
     unplugged: AtomicBool,
     stalled: AtomicBool, // not reading: every write times out
     mute: AtomicBool,    // reading but not answering (Virtual Flight closed, goggles asleep)
+    refuse_sim: bool,    // answers simulator mode with status 01
 }
 
 impl FakeGoggles {
@@ -27,6 +28,7 @@ impl FakeGoggles {
             unplugged: AtomicBool::new(false),
             stalled: AtomicBool::new(false),
             mute: AtomicBool::new(false),
+            refuse_sim: false,
         })
     }
 }
@@ -54,7 +56,7 @@ impl Goggles for FakeGoggles {
                 }
                 HEARTBEAT => Some(&[0, 0, 0, 0x20, 0, 0, 0]),
                 IDENTITY => Some(b"\0E3T ZV900 AC Feb 26 2025\0"),
-                SIM_MODE if self.virtual_flight => Some(&[0]),
+                SIM_MODE if self.virtual_flight => Some(if self.refuse_sim { &[1] } else { &[0] }),
                 _ => None,
             };
             if let Some(a) = answer.filter(|_| !self.mute.load(Ordering::SeqCst)) {
@@ -230,4 +232,15 @@ fn dropping_a_session_lets_go_of_the_goggles() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(Arc::strong_count(&fake), 1, "something still holds the goggles");
+}
+
+#[test]
+fn a_refused_simulator_mode_is_reported() {
+    // seen 2026-12-04: after two quick reconnects the goggles answered but never let the session up
+    let mut fake = FakeGoggles::new(true);
+    Arc::get_mut(&mut fake).unwrap().refuse_sim = true;
+    let mut s = Session::new(opener(fake));
+    assert!(run_until(&mut s, |s| s.message().starts_with("simulator mode refused, status 01"), 3.0), "{}", s.message());
+    assert!(!s.ready());
+    s.close();
 }
