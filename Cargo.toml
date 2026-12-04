@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/goggles"]
+members = ["crates/goggles", "crates/goggles-stream"]
 resolver = "3"
 
 [workspace.package]
