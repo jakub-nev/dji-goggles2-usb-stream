@@ -6,7 +6,7 @@
 //! PC delay: from Windows handing us the frame to the end of its USB write (tick wait, conversion,
 //! encoding, USB). "vs monitor": from the frame's own timestamp, roughly when the monitor shows it, to
 //! the same point; negative when the goggles get the frame before the monitor shows it.
-use crate::capture::{Capture, Source, find_window, monitor, qpc_100ns};
+use crate::capture::{Capture, Source, find_window, monitor, qpc_100ns, window_title};
 use crate::convert::Converter;
 use crate::nvenc::{Encoder, EncoderSettings};
 use crate::{d3d, usb};
@@ -18,6 +18,7 @@ use std::io::Write;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[derive(Debug)]
 pub struct Options {
     pub window: Option<String>,
     pub monitor: usize,
@@ -25,6 +26,14 @@ pub struct Options {
     pub kbps: u32,
     pub seconds: Option<f64>,
     pub trace: Option<String>,
+}
+
+/// When the frame just picked up counts as encoded, for the one-frame-per-period cap.
+/// On the period grid unless more than a period late: counting from the pick-up time instead let each
+/// period gain the sleep's overshoot, and the loop never reached 100 fps (94.9 at most).
+fn next_slot(prev: Instant, now: Instant, period: Duration) -> Instant {
+    let slot = prev + period;
+    if now.saturating_duration_since(slot) < period { slot } else { now }
 }
 
 /// Nearest-rank percentile; sorts `v`. 0 for no values.
@@ -92,7 +101,10 @@ pub fn run(o: Options) -> Result<(), String> {
     d3d::init_process();
     let device = d3d::create_device().map_err(|e| format!("no Direct3D 11 GPU: {e}"))?;
     let (source, what) = match &o.window {
-        Some(title) => (Source::Window(find_window(title).ok_or(format!("no visible window titled like {title:?}"))?), format!("window {title:?}")),
+        Some(title) => {
+            let hwnd = find_window(title).ok_or(format!("no visible window titled like {title:?}"))?;
+            (Source::Window(hwnd), format!("window {:?}", window_title(hwnd)))
+        }
         None => (Source::Monitor(monitor(o.monitor).ok_or(format!("no monitor {}", o.monitor))?), format!("monitor {}", o.monitor)),
     };
     let mut capture = Capture::start(&device, source)?;
@@ -111,6 +123,7 @@ pub fn run(o: Options) -> Result<(), String> {
     let (mut arrived_at, mut shown_at) = (0, 0);
     let (mut force_idr, mut was_ready) = (true, false);
     let mut stats = Stats::default();
+    let mut warned_no_picture = false;
     while o.seconds.is_none_or(|s| start.elapsed().as_secs_f64() < s) {
         // at most one frame per period
         if let Some(wait) = (last_encode + period).checked_duration_since(Instant::now()) {
@@ -136,7 +149,7 @@ pub fn run(o: Options) -> Result<(), String> {
             }
         }
         let now = Instant::now();
-        last_encode = now;
+        last_encode = next_slot(last_encode, now, period);
 
         session.poll(now);
         for m in session.take_messages() {
@@ -150,7 +163,13 @@ pub fn run(o: Options) -> Result<(), String> {
             stats.idr_requests += 1;
         }
 
-        let Some(frame) = &nv12 else { continue };
+        let Some(frame) = &nv12 else {
+            if !warned_no_picture && start.elapsed() > Duration::from_secs(2) {
+                println!("no picture yet from the {what}: is it minimized? Restore it, then it shows up by itself");
+                warned_no_picture = true;
+            }
+            continue;
+        };
         let encode_start = qpc_100ns();
         let au = app_layout(&encoder.encode(frame, force_idr)?);
         let encoded_at = qpc_100ns();
@@ -215,6 +234,15 @@ pub fn run(o: Options) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slots_stay_on_the_frame_grid() {
+        let (t0, p) = (Instant::now(), Duration::from_millis(10));
+        // picked up 0.6 ms late: the next slot still counts from t0 + p, so lateness doesn't add up
+        assert_eq!(next_slot(t0, t0 + Duration::from_micros(10_600), p), t0 + p);
+        // more than a period late (a repeat, a stall): start over from now rather than burst
+        assert_eq!(next_slot(t0, t0 + Duration::from_millis(25), p), t0 + Duration::from_millis(25));
+    }
 
     #[test]
     fn percentiles() {

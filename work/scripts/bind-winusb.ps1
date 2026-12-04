@@ -99,8 +99,13 @@ public static class Bind {
 '@
 $dev = Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'USB\VID_2CA3&PID_0020&MI_04\*' | Select-Object -First 1
 if (-not $dev) { "goggles interface 4 not found: plug the goggles in"; exit 1 }
-[Bind]::Run($dev.InstanceId, $Install.IsPresent)
-if ($Install) {
+# never replace another driver: with DJI Assistant installed, interface 4 has DJI's libusb0 driver,
+# which DJI Assistant and its firmware updates need (the app will use that driver as it is)
+$service = (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName 'DEVPKEY_Device_Service' -ErrorAction SilentlyContinue).Data
+if ($service -and $service -ne 'WinUSB') { "interface 4 already uses the $service driver (DJI Assistant?): leaving it alone"; exit 1 }
+$result = [Bind]::Run($dev.InstanceId, $Install.IsPresent)
+$result
+if ($Install -and ($result -split "`n")[-1] -like 'installed*') {
     # goggles-stream's interface GUID; any fixed GUID works, nusb only needs one to be there
     $key = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($dev.InstanceId)\Device Parameters"
     New-ItemProperty -Path $key -Name DeviceInterfaceGUIDs -PropertyType MultiString -Value @('{6990E3ED-001A-4873-985E-CCDBEEF076AE}') -Force | Out-Null

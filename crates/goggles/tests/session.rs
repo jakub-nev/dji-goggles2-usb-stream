@@ -217,3 +217,17 @@ fn poll_never_waits_for_a_slow_open() {
     assert!(slowest < Duration::from_millis(50), "poll took {slowest:?}");
     s.close();
 }
+
+#[test]
+fn dropping_a_session_lets_go_of_the_goggles() {
+    // part 2 stops and starts streams: a dropped session must release the device and its reader thread
+    let fake = FakeGoggles::new(true);
+    let mut s = Session::new(opener(fake.clone()));
+    assert!(run_until(&mut s, |s| s.ready(), 3.0));
+    drop(s);
+    let end = Instant::now() + Duration::from_secs(2);
+    while Arc::strong_count(&fake) > 1 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(Arc::strong_count(&fake), 1, "something still holds the goggles");
+}

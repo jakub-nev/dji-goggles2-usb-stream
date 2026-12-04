@@ -37,7 +37,8 @@ macro_rules! call {
         if status == NV_ENC_SUCCESS {
             Ok(())
         } else {
-            let detail = unsafe { $self_api.nvEncGetLastErrorString.map(|f| f($enc)) }
+            // only with a session: FFmpeg never asks for the error string of a null encoder
+            let detail = unsafe { $self_api.nvEncGetLastErrorString.filter(|_| !$enc.is_null()).map(|f| f($enc)) }
                 .filter(|p| !p.is_null())
                 .map(|p| unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned())
                 .unwrap_or_default();
@@ -75,7 +76,7 @@ impl Encoder {
         open.device = device.as_raw();
         open.apiVersion = NVENCAPI_VERSION;
         let mut enc = null_mut();
-        call!(api, null_mut(), nvEncOpenEncodeSessionEx(&mut open, &mut enc))?;
+        call!(api, null_mut::<c_void>(), nvEncOpenEncodeSessionEx(&mut open, &mut enc))?;
         // from here on, Drop cleans up
         let mut me = Encoder { api, enc, bitstream: null_mut(), registered: None, frame: 0, _lib: lib };
 
@@ -211,6 +212,19 @@ mod tests {
         let src = cleared_bgra(&device, 1920, 1080, [0.5, 0.5, 0.5, 1.0]);
         let nv12 = Converter::new(&device).unwrap().convert(&src, 1920, 1080).unwrap().clone();
         (Encoder::new(&device, EncoderSettings { fps: 100, kbps: 25_000 }).unwrap(), nv12)
+    }
+
+    #[test]
+    fn a_device_nvenc_cannot_open_gives_an_error_not_a_crash() {
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+        use windows::Win32::Graphics::Direct3D11::*;
+        let mut warp = None; // Microsoft's software rasterizer: not an NVIDIA device
+        unsafe {
+            D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, Default::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None,
+                D3D11_SDK_VERSION, Some(&mut warp), None, None).unwrap();
+        }
+        let err = Encoder::new(&warp.unwrap(), EncoderSettings { fps: 100, kbps: 25_000 }).err().expect("must fail");
+        assert!(err.contains("nvEncOpenEncodeSessionEx"), "{err}");
     }
 
     #[test]

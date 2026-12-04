@@ -180,6 +180,12 @@ impl Capture {
     }
 }
 
+pub fn window_title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
 /// The first visible top-level window whose title contains `title_part`, case-insensitive.
 pub fn find_window(title_part: &str) -> Option<HWND> {
     struct Search {
@@ -188,10 +194,10 @@ pub fn find_window(title_part: &str) -> Option<HWND> {
     }
     unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> BOOL {
         let search = unsafe { &mut *(data.0 as *mut Search) };
-        let mut buf = [0u16; 512];
-        let n = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
-        let title = String::from_utf16_lossy(&buf[..n]).to_lowercase();
-        if unsafe { IsWindowVisible(hwnd) }.as_bool() && title.contains(&search.part) {
+        let title = window_title(hwnd).to_lowercase();
+        // not our own terminal: cmd.exe puts the command line, search text included, in its title
+        let ours = hwnd == unsafe { windows::Win32::System::Console::GetConsoleWindow() };
+        if !ours && unsafe { IsWindowVisible(hwnd) }.as_bool() && title.contains(&search.part) {
             search.found = Some(hwnd);
             return false.into(); // stop
         }
@@ -254,6 +260,19 @@ mod tests {
     }
 
     #[test]
+    fn find_window_skips_our_own_console() {
+        // cmd.exe puts the command line in its title, so "--window Liftoff" would match the terminal
+        use windows::Win32::System::Console::{GetConsoleWindow, SetConsoleTitleW};
+        let console = unsafe { GetConsoleWindow() };
+        if console.is_invalid() {
+            return; // no console window in this test run
+        }
+        unsafe { SetConsoleTitleW(windows::core::w!("goggles-stream --window zq7unique")).unwrap() };
+        std::thread::sleep(Duration::from_millis(100));
+        assert_ne!(find_window("zq7unique"), Some(console));
+    }
+
+    #[test]
     fn captures_primary_monitor() {
         d3d::init_process();
         let device = d3d::create_device().unwrap();
@@ -296,6 +315,13 @@ mod tests {
         let t = Instant::now();
         if !cap.wait_frame(Duration::from_millis(30)) {
             assert!(t.elapsed() >= Duration::from_millis(25), "timed out early: {:?}", t.elapsed());
+        }
+        // and a short wait ends on time, not on Windows' default 15.6 ms timer tick
+        for _ in 0..5 {
+            let t = Instant::now();
+            if !cap.wait_frame(Duration::from_millis(5)) {
+                assert!(t.elapsed() < Duration::from_millis(9), "a 5 ms wait took {:?}", t.elapsed());
+            }
         }
     }
 
