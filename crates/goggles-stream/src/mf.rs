@@ -17,6 +17,9 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMe
 use windows::Win32::System::Variant::{VARENUM, VARIANT, VARIANT_0_0_0, VT_BOOL, VT_UI4};
 use windows::core::{GUID, Interface, PWSTR, Ref, implement};
 
+/// The first frame's bitrate. With no history the rate control made the first keyframe about twice the
+/// goggles' limit (97 KB on detailed content at 25 Mbit/s); later ones fit (45 KB, as NVENC's).
+const FIRST_FRAME_BITS: u32 = 3_000_000;
 /// How long one frame may take; hardware encoders need a few milliseconds.
 const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
 /// Once the encoder asks for the next frame, how long this frame's output may still take before it
@@ -72,6 +75,8 @@ pub struct MfEncoder {
     idr_warned: bool,
     frame: i64,
     frame_100ns: i64,
+    /// The bitrate to go back to once the first frame is out (see FIRST_FRAME_BITS).
+    full_bits: Option<u32>,
     name: String,
     _manager: IMFDXGIDeviceManager,
 }
@@ -109,6 +114,9 @@ impl MfEncoder {
         };
         let codec: ICodecAPI = mft.cast().map_err(fail("has no settings (ICodecAPI)"))?;
         settings(&codec, &name, s);
+        let bits = s.kbps * 1000;
+        let lowered = bits > FIRST_FRAME_BITS
+            && unsafe { codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &ui4(FIRST_FRAME_BITS)) }.is_ok();
         set_types(&mft, s).map_err(fail("can't be set to 1920×1080 H.264 Baseline"))?;
 
         let info = unsafe { mft.GetOutputStreamInfo(0) }.map_err(fail("no output stream"))?;
@@ -141,6 +149,7 @@ impl MfEncoder {
             idr_warned: false,
             frame: 0,
             frame_100ns: 10_000_000 / s.fps as i64,
+            full_bits: lowered.then_some(bits),
             name,
             _manager: manager,
         })
@@ -265,6 +274,11 @@ impl MfEncoder {
         if raw.is_empty() {
             return Ok(raw);
         }
+        if let Some(bits) = self.full_bits.take() {
+            unsafe {
+                let _ = self.codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &ui4(bits));
+            }
+        }
         let au = self.params.fill(&raw);
         let idr = is_idr_au(&au);
         if idr || !self.checked_p {
@@ -345,7 +359,8 @@ fn settings(codec: &ICodecAPI, name: &str, s: &EncoderSettings) {
     set("low-latency mode", &CODECAPI_AVLowLatencyMode, boolean(true));
     set("CBR", &CODECAPI_AVEncCommonRateControlMode, ui4(eAVEncCommonRateControlMode_CBR.0 as u32));
     set("the bitrate", &CODECAPI_AVEncCommonMeanBitRate, ui4(bits));
-    set("a one-frame buffer", &CODECAPI_AVEncCommonBufferSize, ui4(bits / s.fps));
+    // in bytes: given in bits it was 8 frames, and frames came out up to 150 KB (the goggles take 56 KB)
+    set("a one-frame buffer", &CODECAPI_AVEncCommonBufferSize, ui4(bits / s.fps / 8));
     set("a B-frame count of 0", &CODECAPI_AVEncMPVDefaultBPictureCount, ui4(0));
     set("one reference frame", &CODECAPI_AVEncVideoMaxNumRefFrame, ui4(1));
     set("CAVLC", &CODECAPI_AVEncH264CABACEnable, boolean(false));
@@ -502,6 +517,27 @@ mod tests {
                 enc.encode(&nv12, i == 0).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn mf_keyframes_fit_on_detailed_content() {
+        // NVIDIA's MFT ignores the one-frame buffer for keyframes: on a video they came out 60-150 KB, over
+        // the goggles' limit, and every one was dropped (the picture froze). 16-pixel detail reproduces it.
+        let device = crate::d3d::create_device().unwrap();
+        let mut conv = Converter::new(&device).unwrap();
+        let mut enc = MfEncoder::new(&device, &EncoderSettings { fps: 100, kbps: 25_000 }).unwrap();
+        let mut keyframes = Vec::new();
+        for seed in 0..40 {
+            let nv12 = conv.convert(&crate::d3d::blocks_bgra_sized(&device, seed, 16), 1920, 1080).unwrap().clone();
+            let au = enc.encode(&nv12, seed % 10 == 0).unwrap();
+            if is_idr_au(&au) {
+                keyframes.push(au.len());
+            } else {
+                assert!(au.len() <= MAX_FRAME, "P frame {seed}: {} bytes", au.len());
+            }
+        }
+        assert_eq!(keyframes.len(), 4, "{keyframes:?}");
+        assert!(keyframes.iter().all(|&n| n <= MAX_FRAME), "keyframes {keyframes:?} over {MAX_FRAME}");
     }
 
     #[test]

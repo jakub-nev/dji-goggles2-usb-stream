@@ -98,10 +98,17 @@ pub fn cleared_bgra(device: &ID3D11Device, w: u32, h: u32, rgba: [f32; 4]) -> ID
 /// that changes completely every frame.
 #[cfg(test)]
 pub fn blocks_bgra(device: &ID3D11Device, seed: u32) -> ID3D11Texture2D {
+    blocks_bgra_sized(device, seed, 64)
+}
+
+/// As blocks_bgra, with `block`×`block` blocks: small blocks are detailed content that is hard to
+/// compress (big keyframes), like a video or a simulator's scenery.
+#[cfg(test)]
+pub fn blocks_bgra_sized(device: &ID3D11Device, seed: u32, block: usize) -> ID3D11Texture2D {
     let (w, h) = (1920usize, 1080usize);
-    let cols = w.div_ceil(64);
+    let cols = w.div_ceil(block);
     let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
-    let colours: Vec<[u8; 4]> = (0..cols * h.div_ceil(64))
+    let colours: Vec<[u8; 4]> = (0..cols * h.div_ceil(block))
         .map(|_| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let b = state.to_be_bytes(); // the high bytes: an LCG's low bits repeat quickly
@@ -109,10 +116,10 @@ pub fn blocks_bgra(device: &ID3D11Device, seed: u32) -> ID3D11Texture2D {
         })
         .collect();
     let mut px = Vec::with_capacity(w * h * 4);
-    for by in 0..h.div_ceil(64) {
-        // one row of blocks, repeated for its 64 pixel rows (per pixel was 40 s for the 120-frame tests)
-        let row: Vec<u8> = (0..w).flat_map(|x| colours[by * cols + x / 64]).collect();
-        for _ in 0..64.min(h - by * 64) {
+    for by in 0..h.div_ceil(block) {
+        // one row of blocks, repeated for its pixel rows (per pixel was 40 s for the 120-frame tests)
+        let row: Vec<u8> = (0..w).flat_map(|x| colours[by * cols + x / block]).collect();
+        for _ in 0..block.min(h - by * block) {
             px.extend_from_slice(&row);
         }
     }
