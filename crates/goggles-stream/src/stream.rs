@@ -8,7 +8,8 @@
 //! the same point; negative when the goggles get the frame before the monitor shows it.
 use crate::capture::{Capture, Source, find_window, monitor, qpc_100ns, window_title};
 use crate::convert::Converter;
-use crate::nvenc::{Encoder, EncoderSettings};
+use crate::encoder::{Encoder, Pick};
+use crate::nvenc::EncoderSettings;
 use crate::{d3d, usb};
 use goggles::duml::MAX_FRAME;
 use goggles::flow::FlowControl;
@@ -32,6 +33,8 @@ pub struct Status {
     pub fps: f32,
     pub delay_p50_ms: f32,
     pub error: Option<String>,
+    /// The encoder in use, once a run started (for the window's Advanced section and the log).
+    pub encoder: String,
 }
 
 /// How the app stops the loop and reads its status.
@@ -51,6 +54,7 @@ pub struct Options {
     pub kbps: u32,
     pub seconds: Option<f64>,
     pub trace: Option<String>,
+    pub encoder: Pick,
 }
 
 /// When the frame just picked up counts as encoded, for the one-frame-per-period cap.
@@ -167,11 +171,13 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
     let device = d3d::create_device().map_err(|e| format!("no Direct3D 11 GPU: {e}"))?;
     let mut capture = Capture::start(&device, source)?;
     let mut converter = Converter::new(&device)?;
-    let mut encoder = Encoder::new(&device, EncoderSettings { fps: o.fps, kbps: o.kbps })?;
+    let mut encoder = Encoder::open(&device, EncoderSettings { fps: o.fps, kbps: o.kbps }, o.encoder)?;
+    let encoder_name = encoder.name();
+    out!("encoder: {encoder_name}");
     let mut flow = FlowControl::new(Duration::from_secs(1));
     let trace = o.trace.as_deref().map(trace_writer).transpose()?;
     out!("sending {what} at {} fps, {} kbit/s to the goggles over USB (Ctrl+C stops)", o.fps, o.kbps);
-    *ctrl.status.lock().unwrap() = Status { source: Some(what.clone()), ..Status::default() };
+    *ctrl.status.lock().unwrap() = Status { source: Some(what.clone()), encoder: encoder_name, ..Status::default() };
 
     let period = Duration::from_secs_f64(1.0 / o.fps as f64);
     let start = Instant::now();
@@ -253,6 +259,9 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
             let au = app_layout(&encoder.encode(frame, force_idr)?);
             let encoded_at = qpc_100ns();
             force_idr = false;
+            if au.is_empty() {
+                continue; // held back by the encoder (Media Foundation): it comes with the next frame
+            }
             let (idr, fits) = (is_idr_au(&au), au.len() <= MAX_FRAME);
             let (send, want_idr) = flow.decide(ready, idr, ready && fits, now);
             if want_idr {

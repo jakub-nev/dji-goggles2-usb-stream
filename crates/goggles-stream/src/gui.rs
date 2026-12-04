@@ -369,6 +369,7 @@ mod tests {
             fps: 99.6,
             delay_p50_ms: 6.24,
             error: None,
+            encoder: String::new(),
         };
         assert_eq!(
             log_line("10:14:05", &s, &DriverState::WinUsb),
