@@ -36,3 +36,28 @@ pub fn create_device() -> windows::core::Result<ID3D11Device> {
     }
     Ok(device)
 }
+
+/// A BGRA texture filled with one colour (test input).
+#[cfg(test)]
+pub fn cleared_bgra(device: &ID3D11Device, w: u32, h: u32, rgba: [f32; 4]) -> ID3D11Texture2D {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let mut tex = None;
+        device.CreateTexture2D(&desc, None, Some(&mut tex)).unwrap();
+        let tex = tex.unwrap();
+        let mut rtv = None;
+        device.CreateRenderTargetView(&tex, None, Some(&mut rtv)).unwrap();
+        device.GetImmediateContext().unwrap().ClearRenderTargetView(&rtv.unwrap(), &rgba);
+        tex
+    }
+}

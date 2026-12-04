@@ -137,7 +137,7 @@ impl Converter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::d3d;
+    use crate::d3d::{self, cleared_bgra};
 
     #[test]
     fn fit_rect_cases() {
@@ -146,29 +146,6 @@ mod tests {
         assert_eq!(fit_rect(3440, 1440, 1920, 1080), (0, 138, 1920, 802)); // h 803.7 -> 802, y 139 -> 138
         assert_eq!(fit_rect(1280, 1024, 1920, 1080), (284, 0, 1350, 1080)); // x 285 -> 284
         assert_eq!(fit_rect(1080, 1920, 1920, 1080), (656, 0, 606, 1080)); // w 607.5 -> 606, x 657 -> 656
-    }
-
-    fn cleared_bgra(device: &ID3D11Device, w: u32, h: u32, rgba: [f32; 4]) -> ID3D11Texture2D {
-        let desc = D3D11_TEXTURE2D_DESC {
-            Width: w,
-            Height: h,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-            ..Default::default()
-        };
-        unsafe {
-            let mut tex = None;
-            device.CreateTexture2D(&desc, None, Some(&mut tex)).unwrap();
-            let tex = tex.unwrap();
-            let mut rtv = None;
-            device.CreateRenderTargetView(&tex, None, Some(&mut rtv)).unwrap();
-            device.GetImmediateContext().unwrap().ClearRenderTargetView(&rtv.unwrap(), &rgba);
-            tex
-        }
     }
 
     /// Y at (x, y) of a 1920x1080 NV12 texture, read back through a staging copy.

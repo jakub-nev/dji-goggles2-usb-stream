@@ -8,6 +8,7 @@ description = "Streams a Windows window or monitor to DJI Goggles 2 in Virtual F
 [dependencies]
 goggles = { path = "../goggles" }
 nusb = "0.2"
+libloading = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [
