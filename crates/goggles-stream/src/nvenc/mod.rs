@@ -229,6 +229,20 @@ mod tests {
     }
 
     #[test]
+    fn nvenc_frames_follow_the_goggles_rules() {
+        // the baseline for the Media Foundation path (mf.rs): the same content, the same rules
+        let device = d3d::create_device().unwrap();
+        let mut conv = Converter::new(&device).unwrap();
+        let mut enc = Encoder::new(&device, EncoderSettings { fps: 100, kbps: 25_000 }).unwrap();
+        for seed in 0..=120 {
+            let nv12 = conv.convert(&d3d::blocks_bgra(&device, seed), 1920, 1080).unwrap().clone();
+            let au = app_layout(&enc.encode(&nv12, seed == 0).unwrap());
+            assert_eq!(goggles::h264::goggles_rules(&au), Ok(()), "frame {seed}");
+            assert!(au.len() <= goggles::duml::MAX_FRAME, "frame {seed}: {} bytes", au.len());
+        }
+    }
+
+    #[test]
     fn first_frame_is_idr_with_app_settings() {
         let (mut enc, nv12) = setup();
         let au = app_layout(&enc.encode(&nv12, true).unwrap());

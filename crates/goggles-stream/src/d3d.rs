@@ -94,6 +94,45 @@ pub fn cleared_bgra(device: &ID3D11Device, w: u32, h: u32, rgba: [f32; 4]) -> ID
     }
 }
 
+/// A 1920×1080 BGRA texture of random 64×64 solid-colour blocks, new for each `seed`: encoder test input
+/// that changes completely every frame.
+#[cfg(test)]
+pub fn blocks_bgra(device: &ID3D11Device, seed: u32) -> ID3D11Texture2D {
+    let (w, h) = (1920usize, 1080usize);
+    let cols = w.div_ceil(64);
+    let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+    let colours: Vec<[u8; 4]> = (0..cols * h.div_ceil(64))
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let b = state.to_be_bytes(); // the high bytes: an LCG's low bits repeat quickly
+            [b[0], b[1], b[2], 255]
+        })
+        .collect();
+    let mut px = Vec::with_capacity(w * h * 4);
+    for by in 0..h.div_ceil(64) {
+        // one row of blocks, repeated for its 64 pixel rows (per pixel was 40 s for the 120-frame tests)
+        let row: Vec<u8> = (0..w).flat_map(|x| colours[by * cols + x / 64]).collect();
+        for _ in 0..64.min(h - by * 64) {
+            px.extend_from_slice(&row);
+        }
+    }
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: w as u32,
+        Height: h as u32,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+        ..Default::default()
+    };
+    let data = D3D11_SUBRESOURCE_DATA { pSysMem: px.as_ptr().cast(), SysMemPitch: (w * 4) as u32, SysMemSlicePitch: 0 };
+    let mut tex = None;
+    unsafe { device.CreateTexture2D(&desc, Some(&data), Some(&mut tex)) }.unwrap();
+    tex.unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

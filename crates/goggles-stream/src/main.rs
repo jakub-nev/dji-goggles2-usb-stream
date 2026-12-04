@@ -28,6 +28,8 @@ mod gui;
 #[cfg(windows)]
 mod libusb0;
 #[cfg(windows)]
+mod mf;
+#[cfg(windows)]
 mod nvenc;
 #[cfg(windows)]
 mod settings;
