@@ -183,6 +183,9 @@ impl Session {
         } else if cmd == SIM_MODE && p[4] == GOGGLES && payload.first() == Some(&0) {
             self.ready = true;
             self.say("Virtual Flight session up");
+        } else if cmd == SIM_MODE && p[4] == GOGGLES {
+            let status: String = payload.iter().map(|b| format!("{b:02x}")).collect();
+            self.say(format!("simulator mode refused, status {status}"));
         }
     }
 

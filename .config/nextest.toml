@@ -1,0 +1,4 @@
+# A test that runs over 60 s is reported as TIMEOUT and ended, instead of hanging the whole run
+# (seen 2026-12-04: capture::tests::window_resize_minimize_close hung once under the parallel suite).
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 2 }

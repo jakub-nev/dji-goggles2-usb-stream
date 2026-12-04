@@ -61,7 +61,7 @@ impl App {
     fn start(&mut self) {
         self.engine = None; // stops the old one first
         let choice = if self.stopped { None } else { self.settings.choice.clone() };
-        self.engine = Some(Engine::start(choice, self.settings.fps, self.settings.kbps));
+        self.engine = Some(Engine::start(choice, self.settings.fps, self.settings.kbps_to_use()));
     }
 
     fn save(&mut self) {
@@ -167,9 +167,11 @@ impl eframe::App for App {
                 let fps = ui.add(egui::Slider::new(&mut self.settings.fps, 30..=120).text("frames per second"));
                 // the quality's ceiling follows the frame rate: bigger frames freeze the goggles
                 let top = goggles::duml::max_kbps(self.settings.fps) / 1000;
-                let mut mbit = (self.settings.kbps / 1000).min(top);
+                let mut mbit = self.settings.kbps_to_use() / 1000;
                 let q = ui.add(egui::Slider::new(&mut mbit, 5..=top).text("quality (Mbit/s)"));
-                self.settings.kbps = mbit * 1000;
+                if q.changed() {
+                    self.settings.kbps = mbit * 1000; // only the pilot's own change is saved
+                }
                 let done = |r: &egui::Response| r.drag_stopped() || (r.changed() && !r.dragged());
                 if done(&fps) || done(&q) {
                     self.save();
