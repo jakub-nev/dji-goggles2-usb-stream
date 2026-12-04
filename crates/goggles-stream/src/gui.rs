@@ -3,6 +3,8 @@
 //! tray kept the goggles streaming and busy, which surprised the owner); minimize it to keep streaming.
 use crate::driver::{self, DriverState};
 use crate::engine::Engine;
+use crate::stream::Status;
+use std::io::Write;
 use crate::settings::{self, Settings};
 use crate::sources::{self, Entry};
 use crate::view::{self, Button, Dot};
@@ -11,6 +13,30 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub const APP_NAME: &str = "Goggles 2 Stream";
+
+/// One line a second of %APPDATA%\Goggles2Stream\log.txt: what support needs (the spec: PC delay shown and
+/// logged). Written by the window's thread, never the frame loop.
+fn log_line(time: &str, s: &Status, driver: &DriverState) -> String {
+    let source = s.source.as_deref().unwrap_or("-");
+    let mut line = format!("{time} {driver:?} | {} | {source} | {:.0} fps | PC delay {:.1} ms", s.goggles, s.fps, s.delay_p50_ms);
+    if let Some(e) = &s.error {
+        line += &format!(" | error: {e}");
+    }
+    line
+}
+
+fn local_time() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
+}
+
+/// The log of this run; the previous run's is kept as log.old.txt.
+fn open_log() -> Option<std::io::LineWriter<std::fs::File>> {
+    let path = settings::path().with_file_name("log.txt");
+    std::fs::create_dir_all(path.parent()?).ok()?;
+    let _ = std::fs::rename(&path, path.with_file_name("log.old.txt"));
+    std::fs::File::create(path).ok().map(std::io::LineWriter::new)
+}
 
 /// A 32×32 green dot: the window's icon.
 fn icon_rgba() -> Vec<u8> {
@@ -36,6 +62,8 @@ struct App {
     advanced: bool,
     stopped: bool,
     height: f32,
+    log: Option<std::io::LineWriter<std::fs::File>>,
+    logged: Option<Instant>,
 }
 
 impl App {
@@ -52,6 +80,8 @@ impl App {
             advanced: false,
             stopped: false,
             height: 0.0,
+            log: open_log(),
+            logged: None,
         };
         app.start();
         app
@@ -129,6 +159,17 @@ fn dot(ui: &mut egui::Ui, d: Dot) {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.refresh_driver();
+        if self.logged.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            self.logged = Some(Instant::now());
+            let status = self.engine.as_ref().map(Engine::status).unwrap_or_default();
+            if let Some(log) = &mut self.log {
+                let mut line = log_line(&local_time(), &status, &self.driver);
+                if let Some((_, note)) = &self.note {
+                    line += &format!(" | note: {note}");
+                }
+                let _ = writeln!(log, "{line}");
+            }
+        }
         ctx.request_repaint_after(Duration::from_millis(250));
     }
 
@@ -140,31 +181,39 @@ impl eframe::App for App {
             for (i, l) in lines.iter().enumerate() {
                 ui.horizontal(|ui| {
                     dot(ui, l.dot);
-                    ui.label(&l.text);
-                    let label = match l.button {
-                        Some(Button::ChangeSource) => "Change",
-                        Some(Button::SetUpDriver) => "Set up",
-                        Some(Button::Stop) => "Stop",
-                        Some(Button::Start) => "Start",
-                        None => "",
-                    };
-                    if let Some(b) = l.button
-                        && ui.add_enabled(self.setting_up.is_none() || b != Button::SetUpDriver, egui::Button::new(label)).clicked()
-                    {
-                        clicked = Some(b);
-                    }
-                    if i == lines.len() - 1 {
-                        let arrow = if self.advanced { "Advanced v" } else { "Advanced >" }; // ▸ isn't in egui's font
-                        if ui.selectable_label(self.advanced, arrow).clicked() {
-                            self.advanced = !self.advanced;
+                    // buttons first, from the right, so a long line wraps instead of pushing them out; one
+                    // line's height to start from (a plain with_layout here took the panel's whole height)
+                    let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+                    ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if i == lines.len() - 1 {
+                            let arrow = if self.advanced { "Advanced v" } else { "Advanced >" }; // ▸ isn't in egui's font
+                            if ui.selectable_label(self.advanced, arrow).clicked() {
+                                self.advanced = !self.advanced;
+                            }
                         }
-                    }
+                        let label = match l.button {
+                            Some(Button::ChangeSource) => "Change",
+                            Some(Button::SetUpDriver) => "Set up",
+                            Some(Button::Stop) => "Stop",
+                            Some(Button::Start) => "Start",
+                            None => "",
+                        };
+                        if let Some(b) = l.button
+                            && ui.add_enabled(self.setting_up.is_none() || b != Button::SetUpDriver, egui::Button::new(label)).clicked()
+                        {
+                            clicked = Some(b);
+                        }
+                        // the rest of the row, text from the left
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(&l.text).wrap());
+                        });
+                    });
                 });
             }
             if let Some((d, text)) = &self.note {
                 ui.horizontal(|ui| {
                     dot(ui, *d);
-                    ui.label(text);
+                    ui.add(egui::Label::new(text).wrap());
                 });
             }
             if self.advanced {
@@ -212,9 +261,10 @@ impl eframe::App for App {
         if let Some(b) = clicked {
             self.click(b);
         }
-        // fit the lines; grow while the list or Advanced is open
-        let height = 140.0 + if self.picker.is_some() { 230.0 } else { 0.0 } + if self.advanced { 70.0 } else { 0.0 };
-        if self.height != height {
+        // room for the lines (a long one wraps), plus the list or Advanced while open. Fixed sizes: measuring
+        // the panel's content fed back into the window size and grew it off the screen
+        let height = 190.0 + if self.picker.is_some() { 230.0 } else { 0.0 } + if self.advanced { 70.0 } else { 0.0 };
+        if (self.height - height).abs() > 1.0 {
             self.height = height;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(480.0, height)));
         }
@@ -224,8 +274,32 @@ impl eframe::App for App {
 pub fn run() -> Result<(), String> {
     let icon = egui::IconData { rgba: icon_rgba(), width: 32, height: 32 };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title(APP_NAME).with_inner_size([480.0, 200.0]).with_icon(icon),
+        viewport: egui::ViewportBuilder::default().with_title(APP_NAME).with_inner_size([480.0, 160.0]).with_resizable(false).with_icon(icon),
         ..Default::default()
     };
     eframe::run_native(APP_NAME, options, Box::new(|_| Ok(Box::new(App::new())))).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_line_has_what_support_needs() {
+        let s = Status {
+            goggles: "Virtual Flight session up".into(),
+            ready: true,
+            source: Some("Liftoff — Liftoff.exe".into()),
+            streaming: true,
+            fps: 99.6,
+            delay_p50_ms: 6.24,
+            error: None,
+        };
+        assert_eq!(
+            log_line("10:14:05", &s, &DriverState::WinUsb),
+            "10:14:05 WinUsb | Virtual Flight session up | Liftoff — Liftoff.exe | 100 fps | PC delay 6.2 ms"
+        );
+        let e = Status { error: Some("capture failed".into()), ..Status::default() };
+        assert!(log_line("10:14:06", &e, &DriverState::NoDriver).ends_with("| error: capture failed"));
+    }
 }
