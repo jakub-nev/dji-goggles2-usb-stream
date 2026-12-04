@@ -26,6 +26,8 @@ mod engine;
 #[cfg(windows)]
 mod gui;
 #[cfg(windows)]
+mod libusb0;
+#[cfg(windows)]
 mod nvenc;
 #[cfg(windows)]
 mod settings;

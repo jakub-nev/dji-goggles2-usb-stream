@@ -33,7 +33,7 @@ pub fn classify(service: Option<&str>, has_guid: bool) -> DriverState {
     match service {
         None | Some("") => DriverState::NoDriver,
         Some(s) if s.eq_ignore_ascii_case("winusb") => if has_guid { DriverState::WinUsb } else { DriverState::WinUsbNoGuid },
-        Some(s) if s.eq_ignore_ascii_case("libusb0") || s.eq_ignore_ascii_case("libusbk") || s.to_lowercase().contains("dji") => {
+        Some(s) if ["libusb0", "libusbk", "dji"].iter().any(|k| s.to_lowercase().contains(k)) => {
             DriverState::Dji(s.into())
         }
         Some(s) => DriverState::Other(s.into()),
@@ -227,6 +227,8 @@ mod tests {
         assert_eq!(classify(Some("WINUSB"), false), DriverState::WinUsbNoGuid);
         assert_eq!(classify(Some("libusb0"), false), DriverState::Dji("libusb0".into()));
         assert_eq!(classify(Some("libusbK"), false), DriverState::Dji("libusbK".into()));
+        // DJI Assistant 2.1.42's driver (device_bulk.inf, libusb-win32 5.0.0.7) runs as service libusb0_device
+        assert_eq!(classify(Some("libusb0_device"), false), DriverState::Dji("libusb0_device".into()));
         assert_eq!(classify(Some("DJI_USB"), false), DriverState::Dji("DJI_USB".into()));
         assert_eq!(classify(Some("usbser"), false), DriverState::Other("usbser".into()));
     }
