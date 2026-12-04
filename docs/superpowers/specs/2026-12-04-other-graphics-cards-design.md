@@ -1,6 +1,6 @@
 # Goggles 2 Stream: AMD and Intel graphics cards (design)
 
-Date: 2026-12-04. Status: draft for the owner's approval. Amends the app design (`2026-12-03-goggles2-stream-app-design.md`), whose goals listed "NVIDIA GPUs (NVENC)" and put other vendors later.
+Date: 2026-12-04. Status: approved by the owner on 2026-12-04. Amends the app design (`2026-12-03-goggles2-stream-app-design.md`), whose goals listed "NVIDIA GPUs (NVENC)" and put other vendors later.
 
 ## Intent
 
