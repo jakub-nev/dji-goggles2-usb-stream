@@ -1,10 +1,25 @@
 # PC → DJI Goggles 2 over USB
 
-Stream your Linux desktop, or one app window such as an FPV simulator, straight into stock DJI Goggles 2. It uses a plain USB-A to USB-C cable and the goggles' DJI Virtual Flight mode, with no phone and no bridge board.
+Stream your Windows or Linux desktop, or one app window such as an FPV simulator, straight into stock DJI Goggles 2. It uses a plain USB-A to USB-C cable and the goggles' DJI Virtual Flight mode, with no phone and no bridge board.
 
 Started on 27 October 2026 as an independent reverse-engineering project.
 
-## Use
+## Windows: Goggles 2 Stream
+
+1. Run `Goggles2Stream-setup.exe` (no admin rights needed) and start **Goggles 2 Stream** from the Start menu.
+2. Turn the goggles on and connect them with a USB-A (PC) to USB-C (goggles) **data** cable. On the goggles, open **More > DJI Virtual Flight**.
+3. If the app says **USB driver needed**, click **Set up** and answer **Yes** in the Windows prompt. This happens once, on PCs without DJI Assistant.
+4. Click **Change** and pick your simulator's window or a whole screen. The app remembers it and starts streaming by itself when the goggles and the window are there.
+
+Closing the window stops streaming; minimize it to keep streaming while you fly. **Advanced** sets the frame rate (100 by default, the goggles' panel rate) and quality (25 Mbit/s; it stops at the highest value whose frames still fit the goggles, about 35 Mbit/s at 100 fps).
+
+Requirements: Windows 10 2004 or newer, 64-bit, and an NVIDIA GPU with driver 531.61 or newer.
+
+The same program has command-line modes for developers, listed at the top of `crates/goggles-stream/src/main.rs`. Run them from cmd or Git Bash: PowerShell doesn't wait for window programs, so their output is lost there.
+
+Building: `cargo build --release -p goggles-stream`, then `ISCC /DAppVersion=0.2.0 installer\goggles2stream.iss` (Inno Setup 6) for the installer.
+
+## Linux (Python reference)
 
 1. Turn the goggles on and connect them with a USB-A (PC) to USB-C (goggles) **data** cable. On the goggles, open **More > DJI Virtual Flight**.
 2. Run:
@@ -23,7 +38,7 @@ Other options:
 - `--fps 60` is for screens bigger than 1080p.
 - `--source test` sends a test pattern.
 
-## Requirements
+### Requirements (Linux)
 
 - Linux with GNOME on Wayland. Capture goes through the ScreenCast portal and PipeWire.
 - An NVIDIA GPU with GStreamer's `nvh264enc`.
@@ -32,6 +47,7 @@ Other options:
 
 ## How it works
 
+- `crates/goggles/` is the protocol in Rust: DUML, the video packets, the goggles session and flow control. `crates/goggles-stream/` is the Windows app: Windows Graphics Capture, GPU scaling and NVENC, WinUSB.
 - `src/pc_sender/` captures the screen or a window, encodes it to H.264 (Baseline, NVENC), and sends it to the goggles.
 - `src/pc_sender/usb_link.py` speaks to interface 4 of the goggles (`2ca3:0020`): the DUML handshake, heartbeats, and the video packets.
 - `work/PROTOCOL.md` holds the protocol notes. `work/NOTES.md` is the full research log, with every experiment and its evidence.

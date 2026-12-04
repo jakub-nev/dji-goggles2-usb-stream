@@ -1,0 +1,5 @@
+# LF everywhere: the folder is shared with Linux (test.sh needs it), and diffs stay readable
+* text=auto eol=lf
+*.png binary
+*.bin binary
+*.apk binary

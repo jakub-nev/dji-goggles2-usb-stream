@@ -43,8 +43,23 @@ impl Goggles for UsbGoggles {
     }
 }
 
-/// The goggles' video interface, or None while no goggles are plugged in.
+/// The goggles' video interface, or None while no goggles are plugged in: WinUSB (our one-click setup),
+/// else DJI Assistant's libusb0 driver.
 pub fn open_goggles() -> Result<Option<Arc<dyn Goggles>>, String> {
+    match open_winusb() {
+        Ok(Some(g)) => Ok(Some(g)),
+        #[cfg(windows)]
+        winusb => match crate::libusb0::open() {
+            Ok(Some(g)) => Ok(Some(g)),
+            Ok(None) => winusb, // neither: report what WinUSB said
+            Err(e) => Err(e),
+        },
+        #[cfg(not(windows))]
+        other => other,
+    }
+}
+
+fn open_winusb() -> Result<Option<Arc<dyn Goggles>>, String> {
     let devices = nusb::list_devices().wait().map_err(|e| format!("can't list USB devices: {e}"))?;
     let Some(info) = devices.into_iter().find(|d| (d.vendor_id(), d.product_id()) == (VID, PID)) else {
         return Ok(None);

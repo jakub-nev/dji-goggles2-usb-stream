@@ -53,3 +53,14 @@ fn split_v1_skips_garbage_and_keeps_partial() {
     assert_eq!(split_v1(&mut buf), vec![hb]);
     assert_eq!(buf, id[..5]);
 }
+
+#[test]
+fn quality_ceiling_keeps_frames_under_the_cap() {
+    // the encoder sizes a frame to about kbps / fps; 20% headroom under MAX_FRAME for IDRs
+    assert_eq!(max_kbps(100), 35_840);
+    assert_eq!(max_kbps(60), 21_504);
+    for fps in [30, 60, 100, 120] {
+        let frame_bytes = max_kbps(fps) as usize * 1000 / 8 / fps as usize;
+        assert!(frame_bytes <= MAX_FRAME * 8 / 10, "{fps} fps: {frame_bytes} B");
+    }
+}
