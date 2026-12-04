@@ -1,5 +1,7 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 //! goggles-stream: a Windows window or monitor in DJI Goggles 2 (Virtual Flight) over a USB-A to USB-C cable.
 //!
+//! Usage: goggles-stream                       the app window
 //! Usage: goggles-stream [--window TITLE | --monitor N] [--fps 100] [--kbps 25000] [--seconds S] [--trace FILE]
 //!        goggles-stream --handshake [--seconds S]   only the goggles session: prints its status lines
 #[cfg(windows)]
@@ -13,6 +15,8 @@ mod driver;
 #[cfg(windows)]
 mod engine;
 #[cfg(windows)]
+mod gui;
+#[cfg(windows)]
 mod nvenc;
 #[cfg(windows)]
 mod settings;
@@ -21,6 +25,8 @@ mod sources;
 #[cfg(windows)]
 mod stream;
 mod usb;
+#[cfg(windows)]
+mod view;
 
 use goggles::session::Session;
 use std::time::{Duration, Instant};
@@ -40,6 +46,19 @@ fn fail(msg: &str) -> ! {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    {
+        if args.is_empty() {
+            if let Err(e) = gui::run() {
+                fail(&e);
+            }
+            return;
+        }
+        // a window-subsystem program has no console: borrow the terminal's for the command-line modes
+        unsafe {
+            let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS);
+        }
+    }
     let seconds = number::<f64>(&args, "--seconds");
     if args.iter().any(|a| a == "--handshake") {
         return handshake(seconds.unwrap_or(10.0));
