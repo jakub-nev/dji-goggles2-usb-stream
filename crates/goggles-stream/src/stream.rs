@@ -38,6 +38,8 @@ pub struct Status {
 #[derive(Clone, Default)]
 pub struct Control {
     pub stop: Arc<AtomicBool>,
+    /// Ends the current run only (new settings); the engine starts the next one with the same session.
+    pub restart: Arc<AtomicBool>,
     pub status: Arc<Mutex<Status>>,
 }
 
@@ -171,7 +173,10 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
     let (mut ready_since, mut last_idr) = (Instant::now(), Instant::now());
     let mut stats = Stats::default();
     let mut warned_no_picture = false;
-    while o.seconds.is_none_or(|s| start.elapsed().as_secs_f64() < s) && !ctrl.stop.load(Ordering::SeqCst) {
+    while o.seconds.is_none_or(|s| start.elapsed().as_secs_f64() < s)
+        && !ctrl.stop.load(Ordering::SeqCst)
+        && !ctrl.restart.load(Ordering::SeqCst)
+    {
         // at most one frame per period
         if let Some(wait) = (last_encode + period).checked_duration_since(Instant::now()) {
             std::thread::sleep(wait);
