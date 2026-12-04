@@ -514,3 +514,13 @@ Plan: `docs/superpowers/plans/2026-12-03-goggles2-stream-windows-sender.md` (par
   - Spikes: a few bursts where **NVENC took 28–71 ms** for consecutive frames (57, 84, 254, 356, 393 s); the other stages stayed normal. HYPOTHESIS (unverified): GPU contention with the browser's own video decode and rendering.
 - Comparison with the Python reference: deferred to part 3 (Linux), where that reference runs.
 - 10-minute run, owner afterwards: "i dont think i noticed any significant hitches" (asked about the NVENC bursts above).
+
+## 2026-12-04 Correction and fixes after the whole-branch review
+
+- **Correction to the entry above:** the 100.0 fps of the first-picture and 90 s Brave runs came from the fixed-tick loop (builds up to 34d02fc). The arrival-driven loop (087d8f6), used in the 10-minute run, could not pass ~95 fps: it counted the 10 ms cap from each pick-up time, so sleep overshoot added up (soak maximum 94.9 fps, back-to-back new frames 10–11 ms apart). Repeats on a still screen came every ~31 ms, not 20, because `recv_timeout` waits on Windows' 15.6 ms timer tick. The owner's "it's smooth" was given on the fixed-tick build.
+- **Fixed in 4a4b374:**
+  - the cap now stays on a 10 ms grid (test `slots_stay_on_the_frame_grid`);
+  - `timeBeginPeriod(1)`: a desk run on a still monitor gave repeats every 19.7 ms on average;
+  - a 5-sample desk check gave back-to-back new frames 10.2 ms apart.
+  - Still to confirm on the goggles: a run with continuous motion reaching ~100 fps sent.
+- Also fixed: a dropped Session now lets go of the goggles; strict command-line options; `--window` skips the terminal and prints the window it matched; a message when the window is minimized; the driver script refuses an interface that already has another driver.
