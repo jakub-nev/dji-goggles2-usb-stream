@@ -59,6 +59,19 @@ fn next_slot(prev: Instant, now: Instant, period: Duration) -> Instant {
     if now.saturating_duration_since(slot) < period { slot } else { now }
 }
 
+/// Whether to force another IDR. The goggles ignore the first one, sent right as the session comes up
+/// (seen 2026-12-04: the picture appeared only at the next IDR), so it is repeated 0.5 s and 1.5 s later;
+/// after that one every 15 s of clock time. NVENC's own GOP counted frames: on a still screen, which
+/// encodes ~50 frames a second, its "15 s" took 30.
+fn idr_due(since_ready: Duration, since_last_idr: Duration) -> bool {
+    let last_idr_at = since_ready.saturating_sub(since_last_idr); // when, after the session came up
+    let missed_repeat = [0.5, 1.5].iter().any(|&t| {
+        let t = Duration::from_secs_f64(t);
+        since_ready >= t && last_idr_at < t
+    });
+    missed_repeat || since_last_idr >= Duration::from_secs(15)
+}
+
 /// Nearest-rank percentile; sorts `v`. 0 for no values.
 fn percentile(v: &mut [f64], p: f64) -> f64 {
     if v.is_empty() {
@@ -155,6 +168,7 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
     let mut nv12 = None; // the last converted frame, repeated when nothing new arrives
     let (mut arrived_at, mut shown_at) = (0, 0);
     let (mut force_idr, mut was_ready) = (true, false);
+    let (mut ready_since, mut last_idr) = (Instant::now(), Instant::now());
     let mut stats = Stats::default();
     let mut warned_no_picture = false;
     while o.seconds.is_none_or(|s| start.elapsed().as_secs_f64() < s) && !ctrl.stop.load(Ordering::SeqCst) {
@@ -197,7 +211,13 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
             st.ready = ready;
         }
         let keyframe = session.take_need_keyframe() || (ready && !was_ready);
+        if ready && !was_ready {
+            ready_since = now;
+        }
         was_ready = ready;
+        if ready && !force_idr && idr_due(now - ready_since, now - last_idr) {
+            force_idr = true;
+        }
         if keyframe && flow.reset(now) {
             force_idr = true;
             stats.idr_requests += 1;
@@ -223,6 +243,9 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
             }
             let (mut delay, mut vs_monitor, mut stages) = (None, None, None);
             if send {
+                if idr {
+                    last_idr = now;
+                }
                 let t_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
                 session.send_au(&au, t_ms)?;
                 let done = qpc_100ns();
@@ -293,6 +316,18 @@ mod tests {
         assert_eq!(next_slot(t0, t0 + Duration::from_micros(10_600), p), t0 + p);
         // more than a period late (a repeat, a stall): start over from now rather than burst
         assert_eq!(next_slot(t0, t0 + Duration::from_millis(25), p), t0 + Duration::from_millis(25));
+    }
+
+    #[test]
+    fn idrs_repeat_after_session_up_then_every_15_s() {
+        let s = Duration::from_secs_f64;
+        // (since the session came up, since the last IDR) -> another IDR due?
+        assert!(!idr_due(s(0.2), s(0.2)), "the first IDR went out at once");
+        assert!(idr_due(s(0.6), s(0.6)), "repeat at 0.5 s: the goggles can miss the first");
+        assert!(!idr_due(s(0.7), s(0.1)));
+        assert!(idr_due(s(1.6), s(1.0)), "and at 1.5 s");
+        assert!(!idr_due(s(10.0), s(8.4)));
+        assert!(idr_due(s(20.0), s(15.0)), "then every 15 s of clock time, however few frames a still screen makes");
     }
 
     #[test]
