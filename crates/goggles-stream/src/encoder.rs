@@ -72,7 +72,7 @@ impl Encoder {
         Err(msg)
     }
 
-    /// One frame as an Annex-B access unit; empty when the encoder holds the frame back (Media Foundation).
+    /// One frame as an Annex-B access unit.
     pub fn encode(&mut self, nv12: &ID3D11Texture2D, force_idr: bool) -> Result<Vec<u8>, String> {
         match self {
             Encoder::Nvenc(e) => e.encode(nv12, force_idr),

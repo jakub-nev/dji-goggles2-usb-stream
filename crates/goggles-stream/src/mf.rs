@@ -22,9 +22,6 @@ use windows::core::{GUID, Interface, PWSTR, Ref, implement};
 const FIRST_FRAME_BITS: u32 = 3_000_000;
 /// How long one frame may take; hardware encoders need a few milliseconds.
 const FRAME_TIMEOUT: Duration = Duration::from_millis(100);
-/// Once the encoder asks for the next frame, how long this frame's output may still take before it
-/// counts as held back (an encoder that wants a second frame before giving out the first).
-const HOLD_GRACE: Duration = Duration::from_millis(20);
 const NEED_INPUT: u32 = METransformNeedInput.0 as u32;
 const HAVE_OUTPUT: u32 = METransformHaveOutput.0 as u32;
 
@@ -55,6 +52,42 @@ impl IMFAsyncCallback_Impl for EventCallback_Impl {
     }
 }
 
+/// Shuts the encoder's hardware session down however MfEncoder ends, setup failures included (Microsoft
+/// asks this of asynchronous encoders made through IMFActivate); retries every second must not pile up.
+struct Activated(IMFActivate);
+
+impl Drop for Activated {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.0.ShutdownObject();
+        }
+    }
+}
+
+/// Whether a requested keyframe came. The GOP is endless, so an encoder that ignores the requests could
+/// never recover from a lost frame: after 5 frames it is overdue, the run ends with that error, and the
+/// engine starts a new encoder, whose first frame is a keyframe.
+#[derive(Default)]
+struct KeyframeWatch(Option<u32>);
+
+impl KeyframeWatch {
+    fn asked(&mut self) {
+        self.0.get_or_insert(0);
+    }
+
+    fn frame(&mut self, idr: bool) -> Result<(), ()> {
+        if idr {
+            self.0 = None;
+        } else if let Some(n) = &mut self.0 {
+            *n += 1;
+            if *n >= 5 {
+                return Err(());
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct MfEncoder {
     mft: IMFTransform,
     codec: ICodecAPI,
@@ -70,34 +103,38 @@ pub struct MfEncoder {
     sample_size: u32,
     params: ParamSets,
     checked_p: bool,
-    /// Encodes since an IDR was asked for and didn't come.
-    idr_wait: Option<u32>,
-    idr_warned: bool,
+    keyframes: KeyframeWatch,
     frame: i64,
     frame_100ns: i64,
     /// The bitrate to go back to once the first frame is out (see FIRST_FRAME_BITS).
     full_bits: Option<u32>,
     name: String,
     _manager: IMFDXGIDeviceManager,
+    _activate: Activated, // last: dropped after everything else
 }
 
 impl MfEncoder {
     pub fn new(device: &ID3D11Device, s: &EncoderSettings) -> Result<MfEncoder, String> {
         static STARTUP: Once = Once::new();
+        // mfplat.dll is delay-loaded (build.rs): Windows N lacks it without the Media Feature Pack, and the
+        // first Media Foundation call would then crash the app instead of failing
+        if unsafe { windows::Win32::System::LibraryLoader::LoadLibraryW(windows::core::w!("mfplat.dll")) }.is_err() {
+            return Err("Windows' media features are missing (on Windows N editions: install the Media Feature Pack)".into());
+        }
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED); // already on for the engine's thread; tests too
         }
         STARTUP.call_once(|| unsafe {
             let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL); // once per process, never shut down
         });
-        let activate = find(&adapter_info(device)?)?;
-        let name = friendly_name(&activate).unwrap_or_else(|| "Windows H.264 encoder".into());
+        let activate = Activated(find(&adapter_info(device)?)?);
+        let name = friendly_name(&activate.0).unwrap_or_else(|| "Windows H.264 encoder".into());
         let fail = |what: &str| {
             let name = name.clone();
             let what = what.to_string();
             move |e: windows::core::Error| format!("{name}: {what}: {e}")
         };
-        let mft: IMFTransform = unsafe { activate.ActivateObject() }.map_err(fail("can't start"))?;
+        let mft: IMFTransform = unsafe { activate.0.ActivateObject() }.map_err(fail("can't start"))?;
         let attrs = unsafe { mft.GetAttributes() }.map_err(fail("no attributes"))?;
         if unsafe { attrs.GetUINT32(&MF_TRANSFORM_ASYNC) }.unwrap_or(0) == 0 {
             return Err(format!("{name} isn't asynchronous, as hardware encoders are"));
@@ -145,13 +182,13 @@ impl MfEncoder {
             sample_size: info.cbSize.max(OUT_W * OUT_H * 3 / 2),
             params,
             checked_p: false,
-            idr_wait: None,
-            idr_warned: false,
+            keyframes: KeyframeWatch::default(),
             frame: 0,
             frame_100ns: 10_000_000 / s.fps as i64,
             full_bits: lowered.then_some(bits),
             name,
             _manager: manager,
+            _activate: activate,
         })
     }
 
@@ -159,46 +196,36 @@ impl MfEncoder {
         &self.name
     }
 
-    /// One frame of the 1920x1080 NV12 texture as an Annex-B access unit; empty when the encoder holds
-    /// the frame back (its access unit then comes with the next call).
+    /// One frame of the 1920x1080 NV12 texture as an Annex-B access unit: one frame in, one out, as the
+    /// sender's timing needs. (Holding frames back isn't supported: a lost frame there went unnoticed.)
     pub fn encode(&mut self, nv12: &ID3D11Texture2D, force_idr: bool) -> Result<Vec<u8>, String> {
         let deadline = Instant::now() + FRAME_TIMEOUT;
         if force_idr {
             unsafe {
                 let _ = self.codec.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &ui4(1));
             }
-            self.idr_wait.get_or_insert(0);
+            self.keyframes.asked();
         }
-        let mut early = Vec::new(); // a held-back frame's output, come while waiting to give the next one
         while self.need_input == 0 {
             match self.next_event(deadline)? {
                 Some(NEED_INPUT) => self.need_input += 1,
-                Some(HAVE_OUTPUT) => early = self.take_output()?,
+                Some(HAVE_OUTPUT) => return Err(format!("{}: gave out a frame before taking one", self.name)),
                 Some(_) => {}
                 None => return Err(format!("{}: the encoder didn't ask for a frame within 100 ms", self.name)),
             }
         }
         self.feed(nv12)?;
         self.need_input -= 1;
-        if !early.is_empty() {
-            return self.finish(early);
-        }
-        let (mut until, mut asked) = (deadline, false);
         loop {
-            match self.next_event(until)? {
+            match self.next_event(deadline)? {
                 Some(HAVE_OUTPUT) => {
                     let raw = self.take_output()?;
-                    return self.finish(raw);
+                    if !raw.is_empty() {
+                        return self.finish(raw);
+                    } // no output after all (it wants more input): wait for the next one
                 }
-                Some(NEED_INPUT) => {
-                    self.need_input += 1;
-                    if !asked {
-                        asked = true;
-                        until = until.min(Instant::now() + HOLD_GRACE);
-                    }
-                }
+                Some(NEED_INPUT) => self.need_input += 1,
                 Some(_) => {}
-                None if asked => return Ok(Vec::new()),
                 None => return Err(format!("{}: the encoder gave no frame within 100 ms", self.name)),
             }
         }
@@ -269,11 +296,8 @@ impl MfEncoder {
         Err(format!("{}: its output type keeps changing", self.name))
     }
 
-    /// SPS/PPS repair, the stream-rules check (every IDR and the first P frame), and the IDR watch.
+    /// SPS/PPS repair, the stream-rules check (every IDR and the first P frame), and the keyframe watch.
     fn finish(&mut self, raw: Vec<u8>) -> Result<Vec<u8>, String> {
-        if raw.is_empty() {
-            return Ok(raw);
-        }
         if let Some(bits) = self.full_bits.take() {
             unsafe {
                 let _ = self.codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &ui4(bits));
@@ -285,15 +309,7 @@ impl MfEncoder {
             goggles_rules(&au).map_err(|e| e.replacen("the encoder", &self.name, 1))?;
             self.checked_p |= !idr;
         }
-        if idr {
-            self.idr_wait = None;
-        } else if let Some(n) = &mut self.idr_wait {
-            *n += 1;
-            if *n >= 5 && !self.idr_warned {
-                self.idr_warned = true;
-                out!("{} ignored a keyframe request", self.name);
-            }
-        }
+        self.keyframes.frame(idr).map_err(|()| format!("{} ignores keyframe requests, which the goggles need: restarting it", self.name))?;
         Ok(au)
     }
 }
@@ -465,9 +481,11 @@ mod tests {
         conv.convert(&crate::d3d::blocks_bgra(device, seed), 1920, 1080).unwrap().clone()
     }
 
-    /// The first access unit out of a new encoder (one that holds a frame back gives it on a later call).
+    /// The first access unit out of a new encoder: one frame in, one out.
     fn first_au(enc: &mut MfEncoder, nv12: &ID3D11Texture2D) -> Vec<u8> {
-        (0..3).map(|i| enc.encode(nv12, i == 0).unwrap()).find(|au| !au.is_empty()).expect("no frame in 3 encodes")
+        let au = enc.encode(nv12, true).unwrap();
+        assert!(!au.is_empty(), "no access unit for the first frame");
+        au
     }
 
     #[test]
@@ -487,10 +505,8 @@ mod tests {
         first_au(&mut enc, &frame(&device, &mut conv, 0));
         for seed in 1..=120 {
             let au = enc.encode(&frame(&device, &mut conv, seed), false).unwrap();
-            if !au.is_empty() {
-                assert_eq!(goggles_rules(&au), Ok(()), "frame {seed}");
-                assert!(au.len() <= MAX_FRAME, "frame {seed}: {} bytes", au.len());
-            }
+            assert_eq!(goggles_rules(&au), Ok(()), "frame {seed}");
+            assert!(au.len() <= MAX_FRAME, "frame {seed}: {} bytes", au.len());
         }
     }
 
@@ -538,6 +554,21 @@ mod tests {
         }
         assert_eq!(keyframes.len(), 4, "{keyframes:?}");
         assert!(keyframes.iter().all(|&n| n <= MAX_FRAME), "keyframes {keyframes:?} over {MAX_FRAME}");
+    }
+
+    #[test]
+    fn a_keyframe_request_must_be_answered_within_5_frames() {
+        // the GOP is endless: an encoder that ignores requests can never recover from a lost frame
+        let mut w = KeyframeWatch::default();
+        assert!((0..10).all(|_| w.frame(false).is_ok()), "nothing asked: nothing overdue");
+        w.asked();
+        assert!((0..4).all(|_| w.frame(false).is_ok()));
+        assert!(w.frame(false).is_err(), "5 frames without the keyframe");
+        let mut w = KeyframeWatch::default();
+        w.asked();
+        w.frame(false).unwrap();
+        w.frame(true).unwrap();
+        assert!((0..10).all(|_| w.frame(false).is_ok()), "answered: the watch is off");
     }
 
     #[test]
