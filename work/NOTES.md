@@ -490,3 +490,37 @@ Sender: `python3 -m pc_sender --source screen`, using the GNOME ScreenCast porta
     - a 10+ minute soak at 100 fps;
     - the remaining send burstiness (5–32 ms intervals at 60 fps), not re-measured at 100 fps;
     - GPU scaling (needs libnvrtc for cudaconvertscale) for full-ultrawide capture at 100 fps.
+
+## 2026-12-04 Windows: Rust sender (goggles-stream), first picture, 10-minute run
+
+Plan: `docs/superpowers/plans/2026-12-03-goggles2-stream-windows-sender.md` (part 1 of 3), branch `windows-sender`. Same PC (RTX 3080, driver 610.88), Windows 11.
+
+- **Driver:** Windows had never seen the goggles and DJI Assistant isn't installed. Plugged in (USB-A to USB-C, Virtual Flight open), `pnputil` showed interface 4 (`USB\VID_2CA3&PID_0020&MI_04`, "BULK Interface") with no driver (problem code 28); interfaces 3, 5, 6, 7 the same; MI_00 is RNDIS, MI_02 the goggles' storage.
+  - Bound **Windows' own WinUSB** (winusb.inf, generic "WinUsb Device" node, Microsoft-signed) through SetupAPI `DiInstallDevice`, as Device Manager's "Let me pick" does. No Zadig, no self-signed certificate.
+  - nusb also needs `DeviceInterfaceGUIDs` in the device's `Device Parameters` key (a vendor INF writes it): set to `{6990E3ED-001A-4873-985E-CCDBEEF076AE}`, then a device restart.
+  - Both steps: `work/scripts/bind-winusb.ps1 -Install` (admin). This is the basis for part 2's one-click setup.
+- **Handshake** (`goggles-stream --handshake`): `connected on USB` → `identity E3T ZV900 AC Feb 26 2025|12:39:57` → `Virtual Flight session up`. A second copy at the same time: `can't open: failed to open device (error 5) (...another copy...)`, retried, no crash.
+- **First picture** (monitor 0, 3440×1440 letterboxed, 120 s; `work/captures/goggles-stream-20261204-*-monitor.txt` and `-trace.txt`): 100 fps sent, failed 0, dropped 0, oversize 0. Owner: "yes I see my desktop, it's smooth". The pointer was off by design; turned on: "yes I see the pointer".
+- **Window and resize** (Brave window, 90 s, owner resizing): failed 0, dropped 0; each resize cost one 22–36 ms stall (frame pool and converter rebuilt), ~88 fps during a continuous drag. Owner: "the picture in goggless kept resizing with the window".
+  - Known limit: the frame that reveals a resize is still clipped to the old size; a window that then stays still shows it clipped until it redraws (comment in `capture.rs`).
+- **Measuring the PC delay** (from Windows handing over the frame to the end of its USB write):
+  - The frame's own timestamp (`SystemRelativeTime`) is, for a window, when the monitor will show it: frames reach us ~6–7 ms before that, and a delay measured from it came out negative. The delay now starts at `FrameArrived`; "vs monitor" (USB done minus that timestamp) is printed beside it: about +3–5 ms for the browser window.
+  - Fix: without a `Flush()` after the GPU copy and conversion, NVENC waited for the driver to submit them: a new frame's encode fell from ~9 to ~5 ms with it.
+  - Frames are encoded as they arrive (at most one per 10 ms; the last one repeated after 20 ms with nothing new) instead of on a fixed 100 Hz tick.
+  - Per new frame (monitor, moving): wait for pick-up 3.5, convert 0.15, encode 5.1, USB 0.25 ms; PC delay p50 9.8, p99 15.0 ms. Not tuned yet: the GPU likely clocks down at this light load.
+- **10-minute run** (Brave window playing a YouTube FPV video, `work/captures/goggles-stream-20261204-022439-soak.txt` and `-soak-trace.txt`):
+  - 600 s, failed 0, dropped 0, oversize 0, largest frame 31.9 KB, session up throughout.
+  - 25–85 new frames/s (the video's rate), PC delay per minute p50 8.6–11.0 ms, p99 14.9–18.5 ms.
+  - Spikes: a few bursts where **NVENC took 28–71 ms** for consecutive frames (57, 84, 254, 356, 393 s); the other stages stayed normal. HYPOTHESIS (unverified): GPU contention with the browser's own video decode and rendering.
+- Comparison with the Python reference: deferred to part 3 (Linux), where that reference runs.
+- 10-minute run, owner afterwards: "i dont think i noticed any significant hitches" (asked about the NVENC bursts above).
+
+## 2026-12-04 Correction and fixes after the whole-branch review
+
+- **Correction to the entry above:** the 100.0 fps of the first-picture and 90 s Brave runs came from the fixed-tick loop (builds up to 34d02fc). The arrival-driven loop (087d8f6), used in the 10-minute run, could not pass ~95 fps: it counted the 10 ms cap from each pick-up time, so sleep overshoot added up (soak maximum 94.9 fps, back-to-back new frames 10–11 ms apart). Repeats on a still screen came every ~31 ms, not 20, because `recv_timeout` waits on Windows' 15.6 ms timer tick. The owner's "it's smooth" was given on the fixed-tick build.
+- **Fixed in 4a4b374:**
+  - the cap now stays on a 10 ms grid (test `slots_stay_on_the_frame_grid`);
+  - `timeBeginPeriod(1)`: a desk run on a still monitor gave repeats every 19.7 ms on average;
+  - a 5-sample desk check gave back-to-back new frames 10.2 ms apart.
+  - Still to confirm on the goggles: a run with continuous motion reaching ~100 fps sent.
+- Also fixed: a dropped Session now lets go of the goggles; strict command-line options; `--window` skips the terminal and prints the window it matched; a message when the window is minimized; the driver script refuses an interface that already has another driver.

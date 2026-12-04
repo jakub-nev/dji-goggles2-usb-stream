@@ -19,3 +19,7 @@ work/.frida-token
 work/venv/
 __pycache__/
 *.pyc
+
+# Rust build output
+/target/
+work/scripts/bind-winusb.log
