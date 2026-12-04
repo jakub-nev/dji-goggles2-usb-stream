@@ -6,6 +6,6 @@ root="$(cd "$(dirname "$0")" && (pwd -W 2>/dev/null || pwd))"
 out="$(mktemp)"
 cargo nextest run --no-fail-fast --message-format libtest-json "$@" 2>&1 | tdd-guard-rust --project-root "$root" --passthrough > "$out"
 status=${PIPESTATUS[0]}
-grep -vE '^\{' "$out" | grep -E 'PASS|FAIL|SIGSEGV|panicked|left:|right:|^error|Summary|warning: unused'
+grep -vE '^\{' "$out" | grep -E 'PASS|FAIL|ABORT|TIMEOUT|LEAK|SIG[A-Z]+|panicked|left:|right:|^error|Summary|warning: unused'
 rm -f "$out"
 exit "$status"
