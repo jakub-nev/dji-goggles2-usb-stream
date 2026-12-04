@@ -2,8 +2,6 @@
 
 Stream your Windows or Linux desktop, or one app window such as an FPV simulator, straight into stock DJI Goggles 2. It uses a plain USB-A to USB-C cable and the goggles' DJI Virtual Flight mode, with no phone and no bridge board.
 
-Started on 27 October 2026 as an independent reverse-engineering project.
-
 ## Windows: Goggles 2 Stream
 
 1. Download `Goggles2Stream-setup.exe` from [Releases](https://github.com/jakub-nev/dji-goggles2-usb-stream/releases/latest) and run it (no admin rights needed). The installer isn't code-signed yet, so Windows may show **Windows protected your PC**: click **More info**, then **Run anyway**. Then start **Goggles 2 Stream** from the Start menu.
