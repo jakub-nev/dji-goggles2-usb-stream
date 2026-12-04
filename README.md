@@ -16,10 +16,13 @@ Closing the window stops streaming; minimize it to keep streaming while you fly.
 Requirements:
 
 - Windows 10 2004 or newer, 64-bit.
-- An NVIDIA graphics card, GTX 900 series or newer, with driver 531.61 or newer. Support for AMD and Intel graphics is in progress.
+- A graphics card with a hardware H.264 encoder:
+  - NVIDIA GTX 900 series or newer, with driver 531.61 or newer (tested);
+  - AMD or Intel, through Windows' own hardware encoder (should work, but untested: please report how it goes in an issue and attach `%APPDATA%\Goggles2Stream\log.txt`).
+  - On laptops with two graphics chips, the app uses the more powerful one. **Advanced** shows which encoder it uses.
 - DJI Goggles 2. Other goggles (Integra, Goggles 3) are untested.
 
-The same program has command-line modes for developers, listed at the top of `crates/goggles-stream/src/main.rs`. Run them from cmd or Git Bash: PowerShell doesn't wait for window programs, so their output is lost there.
+The same program has command-line modes for developers, listed at the top of `crates/goggles-stream/src/main.rs`. Run them from cmd or Git Bash: PowerShell doesn't wait for window programs, so their output is lost there. `--encoder auto|nvenc|mf` forces an encoder (`mf` is Windows' own hardware encoder, the AMD and Intel path).
 
 Building: `cargo build --release -p goggles-stream`, then `ISCC /DAppVersion=0.2.1 installer\goggles2stream.iss` (Inno Setup 6) for the installer.
 
