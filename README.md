@@ -11,7 +11,7 @@ Started on 27 October 2026 as an independent reverse-engineering project.
 3. If the app says **USB driver needed**, click **Set up** and answer **Yes** in the Windows prompt. This happens once, on PCs without DJI Assistant.
 4. Click **Change** and pick your simulator's window or a whole screen. The app remembers it and starts streaming by itself when the goggles and the window are there.
 
-Closing the window keeps the app streaming in the tray; quit it from the tray icon. **Advanced** sets the frame rate (100 by default, the goggles' panel rate) and quality (25 Mbit/s).
+Closing the window stops streaming; minimize it to keep streaming while you fly. **Advanced** sets the frame rate (100 by default, the goggles' panel rate) and quality (25 Mbit/s; it stops at the highest value whose frames still fit the goggles, about 35 Mbit/s at 100 fps).
 
 Requirements: Windows 10 2004 or newer, 64-bit, and an NVIDIA GPU with driver 531.61 or newer.
 

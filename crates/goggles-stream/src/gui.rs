@@ -1,36 +1,18 @@
-//! The app window (eframe/egui) and its tray icon. What it says comes from view::lines; this file only
-//! draws it and turns clicks into engine, settings and driver calls.
-//!
-//! Closing the window hides it to the tray and streaming goes on; the tray's menu has Show and Quit.
-//! While hidden, eframe runs only App::logic (on request_repaint), so the tray shows the window itself
-//! (Win32 ShowWindow) and Quit is handled in logic.
+//! The app window (eframe/egui). What it says comes from view::lines; this file only draws it and turns
+//! clicks into engine, settings and driver calls. Closing the window quits (the owner's choice: hiding to a
+//! tray kept the goggles streaming and busy, which surprised the owner); minimize it to keep streaming.
 use crate::driver::{self, DriverState};
 use crate::engine::Engine;
 use crate::settings::{self, Settings};
 use crate::sources::{self, Entry};
 use crate::view::{self, Button, Dot};
 use eframe::egui;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem};
-use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, SetForegroundWindow, ShowWindow};
 
 pub const APP_NAME: &str = "Goggles 2 Stream";
 
-fn show(hwnd: isize, visible: bool) {
-    unsafe {
-        let _ = ShowWindow(HWND(hwnd as _), if visible { SW_SHOW } else { SW_HIDE });
-        if visible {
-            let _ = SetForegroundWindow(HWND(hwnd as _));
-        }
-    }
-}
-
-/// A 32×32 green dot: window and tray icon.
+/// A 32×32 green dot: the window's icon.
 fn icon_rgba() -> Vec<u8> {
     let mut px = Vec::with_capacity(32 * 32 * 4);
     for y in 0..32 {
@@ -54,42 +36,10 @@ struct App {
     advanced: bool,
     stopped: bool,
     height: f32,
-    hwnd: isize,
-    quit: Arc<AtomicBool>,
-    _tray: Option<TrayIcon>,
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>) -> App {
-        let hwnd = match cc.window_handle().map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
-            _ => 0,
-        };
-        let quit = Arc::new(AtomicBool::new(false));
-        let (show_item, quit_item) = (MenuItem::new("Show", true, None), MenuItem::new("Quit", true, None));
-        let (show_id, quit_id) = (show_item.id().clone(), quit_item.id().clone());
-        let menu = Menu::with_items(&[&show_item, &quit_item]).ok();
-        let tray = tray_icon::Icon::from_rgba(icon_rgba(), 32, 32).ok().and_then(|icon| {
-            let mut b = TrayIconBuilder::new().with_icon(icon).with_tooltip(APP_NAME);
-            if let Some(m) = menu {
-                b = b.with_menu(Box::new(m));
-            }
-            b.build().ok()
-        });
-        TrayIconEvent::set_event_handler(Some(move |e| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-                show(hwnd, true);
-            }
-        }));
-        let (q, ctx) = (quit.clone(), cc.egui_ctx.clone());
-        MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
-            if e.id == show_id {
-                show(hwnd, true);
-            } else if e.id == quit_id {
-                q.store(true, Ordering::SeqCst);
-                ctx.request_repaint(); // runs App::logic even while hidden
-            }
-        })));
+    fn new() -> App {
         let settings = Settings::load(&settings::path());
         let mut app = App {
             settings,
@@ -102,9 +52,6 @@ impl App {
             advanced: false,
             stopped: false,
             height: 0.0,
-            hwnd,
-            quit,
-            _tray: tray,
         };
         app.start();
         app
@@ -176,15 +123,6 @@ fn dot(ui: &mut egui::Ui, d: Dot) {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.quit.load(Ordering::SeqCst) {
-            self.engine = None;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
-        }
-        if ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            show(self.hwnd, false); // to the tray; streaming goes on
-        }
         self.refresh_driver();
         ctx.request_repaint_after(Duration::from_millis(250));
     }
@@ -282,5 +220,5 @@ pub fn run() -> Result<(), String> {
         viewport: egui::ViewportBuilder::default().with_title(APP_NAME).with_inner_size([480.0, 200.0]).with_icon(icon),
         ..Default::default()
     };
-    eframe::run_native(APP_NAME, options, Box::new(|cc| Ok(Box::new(App::new(cc))))).map_err(|e| e.to_string())
+    eframe::run_native(APP_NAME, options, Box::new(|_| Ok(Box::new(App::new())))).map_err(|e| e.to_string())
 }
