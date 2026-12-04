@@ -53,7 +53,21 @@ pub fn parse_sps(nal: &[u8]) -> Result<Sps, String> {
     };
     ue(&mut bit)?; // seq_parameter_set_id
     ue(&mut bit)?; // log2_max_frame_num - 4
-    ue(&mut bit)?; // pic_order_cnt_type (2 in the app's stream)
+    // pic_order_cnt_type: 2 in the app's stream; 0 and 1 add fields (se values read as ue: same bits)
+    match ue(&mut bit)? {
+        0 => {
+            ue(&mut bit)?; // log2_max_pic_order_cnt_lsb - 4
+        }
+        1 => {
+            bit()?; // delta_pic_order_always_zero_flag
+            ue(&mut bit)?; // offset_for_non_ref_pic
+            ue(&mut bit)?; // offset_for_top_to_bottom_field
+            for _ in 0..ue(&mut bit)? {
+                ue(&mut bit)?; // offset_for_ref_frame[i]
+            }
+        }
+        _ => {}
+    }
     let num_ref_frames = ue(&mut bit)?;
     bit()?; // gaps_in_frame_num_value_allowed_flag
     let (w_mbs, h_mbs) = (ue(&mut bit)? + 1, ue(&mut bit)? + 1);
