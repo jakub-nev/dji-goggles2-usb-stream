@@ -1,6 +1,10 @@
 //! goggles-stream: a Windows window or monitor in DJI Goggles 2 (Virtual Flight) over a USB-A to USB-C cable.
 //!
 //! Usage: goggles-stream --handshake [--seconds N]   only the goggles session: prints its status lines
+#[cfg(windows)]
+mod capture;
+#[cfg(windows)]
+mod d3d;
 mod usb;
 
 use goggles::session::Session;
