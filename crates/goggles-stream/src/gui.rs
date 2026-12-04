@@ -52,6 +52,7 @@ struct App {
     note: Option<(Dot, String)>,
     picker: Option<Vec<Entry>>,
     advanced: bool,
+    stopped: bool,
     height: f32,
     hwnd: isize,
     quit: Arc<AtomicBool>,
@@ -99,6 +100,7 @@ impl App {
             note: None,
             picker: None,
             advanced: false,
+            stopped: false,
             height: 0.0,
             hwnd,
             quit,
@@ -108,11 +110,11 @@ impl App {
         app
     }
 
+    /// (Re)starts the engine. It always runs, to watch the goggles; it streams unless stopped or nothing is chosen.
     fn start(&mut self) {
         self.engine = None; // stops the old one first
-        if let Some(choice) = self.settings.choice.clone() {
-            self.engine = Some(Engine::start(choice, self.settings.fps, self.settings.kbps));
-        }
+        let choice = if self.stopped { None } else { self.settings.choice.clone() };
+        self.engine = Some(Engine::start(choice, self.settings.fps, self.settings.kbps));
     }
 
     fn save(&mut self) {
@@ -124,8 +126,14 @@ impl App {
     fn click(&mut self, b: Button) {
         match b {
             Button::ChangeSource => self.picker = Some(sources::list()),
-            Button::Stop => self.engine = None,
-            Button::Start => self.start(),
+            Button::Stop => {
+                self.stopped = true;
+                self.start();
+            }
+            Button::Start => {
+                self.stopped = false;
+                self.start();
+            }
             Button::SetUpDriver => {
                 let (tx, rx) = mpsc::channel();
                 std::thread::spawn(move || {
@@ -140,7 +148,7 @@ impl App {
     fn refresh_driver(&mut self) {
         if let Some(rx) = &self.setting_up {
             match rx.try_recv() {
-                Ok(Ok(())) => self.note = Some((Dot::Green, "USB driver set up".into())),
+                Ok(Ok(())) => self.note = None, // the goggles line shows the result
                 Ok(Err(e)) => self.note = Some((Dot::Red, e)),
                 Err(_) => return,
             }
@@ -183,7 +191,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let status = self.engine.as_ref().map(Engine::status).unwrap_or_default();
-        let lines = view::lines(&status, &self.driver, self.settings.choice.as_ref(), self.engine.is_some());
+        let lines = view::lines(&status, &self.driver, self.settings.choice.as_ref(), !self.stopped);
         let mut clicked = None;
         egui::CentralPanel::default().show(ui, |ui| {
             for (i, l) in lines.iter().enumerate() {
@@ -219,8 +227,10 @@ impl eframe::App for App {
             if self.advanced {
                 ui.separator();
                 let fps = ui.add(egui::Slider::new(&mut self.settings.fps, 30..=120).text("frames per second"));
-                let mut mbit = self.settings.kbps / 1000;
-                let q = ui.add(egui::Slider::new(&mut mbit, 5..=50).text("Mbit/s quality"));
+                // the quality's ceiling follows the frame rate: bigger frames freeze the goggles
+                let top = goggles::duml::max_kbps(self.settings.fps) / 1000;
+                let mut mbit = (self.settings.kbps / 1000).min(top);
+                let q = ui.add(egui::Slider::new(&mut mbit, 5..=top).text("quality (Mbit/s)"));
                 self.settings.kbps = mbit * 1000;
                 let done = |r: &egui::Response| r.drag_stopped() || (r.changed() && !r.dragged());
                 if done(&fps) || done(&q) {
