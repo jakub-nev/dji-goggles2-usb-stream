@@ -2,8 +2,10 @@
 //!
 //! One thread. Each tick takes the newest captured frame (or repeats the last one, so the goggles get
 //! a steady stream on a still screen), encodes it, and sends it at once if the flow control allows.
-//! The PC delay is the time from the frame's composition (its capture timestamp) to the end of its USB write.
-use crate::capture::{Capture, Source, find_window, monitor};
+//! PC delay: from Windows handing us the frame to the end of its USB write (tick wait, conversion,
+//! encoding, USB). "vs monitor": from the frame's own timestamp, roughly when the monitor shows it, to
+//! the same point; negative when the goggles get the frame before the monitor shows it.
+use crate::capture::{Capture, Source, find_window, monitor, qpc_100ns};
 use crate::convert::Converter;
 use crate::nvenc::{Encoder, EncoderSettings};
 use crate::{d3d, usb};
@@ -14,7 +16,6 @@ use goggles::session::Session;
 use std::io::Write;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 pub struct Options {
     pub window: Option<String>,
@@ -23,16 +24,6 @@ pub struct Options {
     pub kbps: u32,
     pub seconds: Option<f64>,
     pub trace: Option<String>,
-}
-
-/// Now on the clock Graphics.Capture stamps frames with: QPC, in 100 ns units.
-fn qpc_100ns() -> i64 {
-    let (mut count, mut freq) = (0, 0);
-    unsafe {
-        let _ = QueryPerformanceCounter(&mut count);
-        let _ = QueryPerformanceFrequency(&mut freq);
-    }
-    (count as i128 * 10_000_000 / freq.max(1) as i128) as i64
 }
 
 /// Nearest-rank percentile; sorts `v`. 0 for no values.
@@ -55,6 +46,7 @@ struct Stats {
     bytes: usize,
     max: usize,
     delays: Vec<f64>,
+    vs_monitor: Vec<f64>,
     idr_requests: u32,
 }
 
@@ -62,7 +54,7 @@ impl Stats {
     fn line(&mut self, secs: f64, failed: u64) -> String {
         let avg = if self.sent > 0 { self.bytes as f64 / self.sent as f64 } else { 0.0 };
         format!(
-            "{:5.1} fps sent | new {} repeat {} dropped {} oversize {} | avg {:.1} KB max {:.1} KB | PC delay p50 {:.1} p99 {:.1} max {:.1} ms | IDR requests {} failed {}",
+            "{:5.1} fps sent | new {} repeat {} dropped {} oversize {} | avg {:.1} KB max {:.1} KB | PC delay p50 {:.1} p99 {:.1} max {:.1} ms | vs monitor p50 {:.1} ms | IDR requests {} failed {}",
             self.sent as f64 / secs,
             self.new,
             self.repeat,
@@ -73,6 +65,7 @@ impl Stats {
             percentile(&mut self.delays, 50.0),
             percentile(&mut self.delays, 99.0),
             percentile(&mut self.delays, 100.0),
+            percentile(&mut self.vs_monitor, 50.0),
             self.idr_requests,
             failed,
         )
@@ -113,7 +106,7 @@ pub fn run(o: Options) -> Result<(), String> {
     let start = Instant::now();
     let (mut next, mut last_stat) = (start, start);
     let mut nv12 = None; // the last converted frame, repeated when nothing new arrives
-    let mut captured_at = 0;
+    let (mut arrived_at, mut shown_at) = (0, 0);
     let (mut force_idr, mut was_ready) = (true, false);
     let mut stats = Stats::default();
     while o.seconds.is_none_or(|s| start.elapsed().as_secs_f64() < s) {
@@ -142,7 +135,7 @@ pub fn run(o: Options) -> Result<(), String> {
         let new = match capture.latest()? {
             Some(f) => {
                 nv12 = Some(converter.convert(f.texture, f.width, f.height)?.clone());
-                captured_at = f.time_100ns;
+                (arrived_at, shown_at) = (f.arrived_100ns, f.time_100ns);
                 true
             }
             None => false,
@@ -156,12 +149,14 @@ pub fn run(o: Options) -> Result<(), String> {
             force_idr = true;
             stats.idr_requests += 1;
         }
-        let mut delay = None;
+        let (mut delay, mut vs_monitor) = (None, None);
         if send {
             let t_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
             session.send_au(&au, t_ms)?;
             if new {
-                delay = Some((qpc_100ns() - captured_at) as f64 / 10_000.0);
+                let done = qpc_100ns();
+                delay = Some((done - arrived_at) as f64 / 10_000.0);
+                vs_monitor = Some((done - shown_at) as f64 / 10_000.0);
             }
             stats.sent += 1;
             stats.bytes += au.len();
@@ -176,10 +171,12 @@ pub fn run(o: Options) -> Result<(), String> {
             stats.repeat += 1;
         }
         stats.delays.extend(delay);
+        stats.vs_monitor.extend(vs_monitor);
         if let Some(t) = &trace {
-            let d = delay.map_or("-".into(), |d| format!("{d:.2}"));
+            let ms = |v: Option<f64>| v.map_or("-".into(), |d| format!("{d:.2}"));
+            let (d, m) = (ms(delay), ms(vs_monitor));
             let line = format!(
-                "{:.3} frame {} idr={} new={} sent={} fits={} delay_ms={d}\n",
+                "{:.3} frame {} idr={} new={} sent={} fits={} delay_ms={d} vs_monitor_ms={m}\n",
                 start.elapsed().as_secs_f64() * 1000.0,
                 au.len(),
                 idr as u8,

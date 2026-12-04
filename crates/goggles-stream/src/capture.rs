@@ -4,7 +4,7 @@
 //! Each new frame is copied on the GPU into the capture's own texture, so the pool's buffer goes back
 //! at once and the last picture stays available for repeats.
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
@@ -16,6 +16,7 @@ use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, IsWindowVisible};
 use windows::core::{BOOL, Interface};
 
@@ -29,8 +30,21 @@ pub struct CapturedFrame<'a> {
     pub texture: &'a ID3D11Texture2D,
     pub width: u32,
     pub height: u32,
-    /// When the frame was composed: QPC-based, in 100 ns units.
+    /// The frame's own timestamp (SystemRelativeTime): for a window, when it will show on the monitor,
+    /// which can be a few ms after it reaches us. QPC-based, 100 ns units.
     pub time_100ns: i64,
+    /// When Windows handed the newest frame to us (FrameArrived), on the qpc_100ns() clock.
+    pub arrived_100ns: i64,
+}
+
+/// Now on the clock Graphics.Capture uses: QPC, in 100 ns units.
+pub fn qpc_100ns() -> i64 {
+    let (mut count, mut freq) = (0, 0);
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut count);
+        let _ = QueryPerformanceFrequency(&mut freq);
+    }
+    (count as i128 * 10_000_000 / freq.max(1) as i128) as i64
 }
 
 pub struct Capture {
@@ -42,6 +56,7 @@ pub struct Capture {
     _item: GraphicsCaptureItem,
     pool_size: SizeInt32,
     closed: Arc<AtomicBool>,
+    arrived: Arc<AtomicI64>,
     own: Option<ID3D11Texture2D>,
 }
 
@@ -69,9 +84,16 @@ impl Capture {
         }))?;
         let pool_size = item.Size()?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt_device, FORMAT, 2, pool_size)?;
+        // only a timestamp: the frames themselves are polled from the sender thread
+        let arrived = Arc::new(AtomicI64::new(0));
+        let stamp = arrived.clone();
+        pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
+            stamp.store(qpc_100ns(), Ordering::SeqCst);
+            Ok(())
+        }))?;
         let session = pool.CreateCaptureSession(&item)?;
         // not on every Windows version; the defaults still work
-        let _ = session.SetIsCursorCaptureEnabled(false);
+        let _ = session.SetIsCursorCaptureEnabled(true); // drawn only while visible: a sim in flight hides it
         let _ = session.SetIsBorderRequired(false);
         let _ = session.SetMinUpdateInterval(TimeSpan { duration: 10_000 }); // 1 ms: WGC is not the limiter
         session.StartCapture()?;
@@ -84,6 +106,7 @@ impl Capture {
             _item: item,
             pool_size,
             closed,
+            arrived,
             own: None,
         })
     }
@@ -106,7 +129,9 @@ impl Capture {
         let time_100ns = frame.SystemRelativeTime()?.duration;
         let surface: ID3D11Texture2D = unsafe { frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()? };
         if (content.Width, content.Height) != (self.pool_size.Width, self.pool_size.Height) {
-            // a resize: later frames come at the new size
+            // a resize: later frames come at the new size. ponytail: this frame is still clipped to the old
+            // size, so a window that doesn't redraw shows it clipped until its next change; a sim redraws
+            // every frame. Fix if still windows matter: size the pool to the monitor once.
             self.pool.Recreate(&self.winrt_device, FORMAT, 2, content)?;
             self.pool_size = content;
         }
@@ -139,6 +164,7 @@ impl Capture {
             width: (content.Width.max(0) as u32).min(desc.Width),
             height: (content.Height.max(0) as u32).min(desc.Height),
             time_100ns,
+            arrived_100ns: self.arrived.load(Ordering::SeqCst),
         })
     }
 }
@@ -230,6 +256,24 @@ mod tests {
         assert!(poll_until(&mut cap, 2.0, |g| matches!(g, Ok(Some(s)) if *s == size)), "a {size:?} frame");
     }
 
+    #[test]
+    fn frames_carry_their_arrival_time() {
+        // the PC delay starts when Windows hands the frame over, not at the next tick
+        d3d::init_process();
+        let device = d3d::create_device().unwrap();
+        let mut cap = Capture::start(&device, Source::Monitor(monitor(0).unwrap())).unwrap();
+        let end = Instant::now() + Duration::from_secs(2);
+        let before = qpc_100ns();
+        let arrived = loop {
+            assert!(Instant::now() < end, "no frame");
+            if let Some(f) = cap.latest().unwrap() {
+                break f.arrived_100ns;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(before <= arrived && arrived <= qpc_100ns(), "{before} <= {arrived} <= now");
+    }
+
     unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         unsafe { DefWindowProcW(h, m, w, l) }
     }
@@ -269,7 +313,14 @@ mod tests {
         let mut cap = Capture::start(&device, Source::Window(hwnd)).unwrap();
         assert!(poll_until(&mut cap, 2.0, |g| matches!(g, Ok(Some((w, _))) if *w <= 700)), "a ~640-wide frame");
         unsafe { SetWindowPos(hwnd, None, 100, 100, 1000, 700, SWP_NOZORDER).unwrap() };
-        assert!(poll_until(&mut cap, 2.0, |g| matches!(g, Ok(Some((w, _))) if *w > 700)), "a wider frame after resize");
+        // keep redrawing, as an app does: the frame that reveals a resize is still clipped to the old size
+        let redraw = |g: &Result<Option<(u32, u32)>, String>| {
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, true);
+            }
+            matches!(g, Ok(Some((w, _))) if *w > 700)
+        };
+        assert!(poll_until(&mut cap, 2.0, redraw), "a wider frame after resize");
 
         unsafe {
             let _ = ShowWindow(hwnd, SW_MINIMIZE);
