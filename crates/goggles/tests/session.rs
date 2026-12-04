@@ -138,8 +138,7 @@ fn open_error_then_retry() {
         }
         Ok(Some(fake.clone() as Arc<dyn Goggles>))
     }));
-    s.poll(Instant::now());
-    assert!(s.message().starts_with("can't open: in use"));
+    assert!(run_until(&mut s, |s| s.message().starts_with("can't open: in use"), 1.0));
     assert!(run_until(&mut s, |s| s.ready(), 4.0));
     assert_eq!(calls.load(Ordering::SeqCst), 3, "retries once a second, not on every poll");
     s.close();
@@ -195,5 +194,26 @@ fn heartbeat_lost_drops_ready() {
     assert_eq!(s.message(), "heartbeat lost");
     fake.mute.store(false, Ordering::SeqCst);
     assert!(run_until(&mut s, |s| s.ready(), 3.0), "comes back without a replug");
+    s.close();
+}
+
+#[test]
+fn poll_never_waits_for_a_slow_open() {
+    // USB enumeration takes ~140 ms on Windows; it must not stall the frame loop.
+    let fake = FakeGoggles::new(true);
+    let mut s = Session::new(Box::new(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(Some(fake.clone() as Arc<dyn Goggles>))
+    }));
+    let mut slowest = Duration::ZERO;
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end && !s.ready() {
+        let t = Instant::now();
+        s.poll(t);
+        slowest = slowest.max(t.elapsed());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(s.ready());
+    assert!(slowest < Duration::from_millis(50), "poll took {slowest:?}");
     s.close();
 }
