@@ -125,6 +125,7 @@ mod tests {
             delay_p50_ms: 6.2,
             error: None,
             encoder: "NVIDIA NVENC".into(),
+            oversize: 0,
         };
         let sim = Choice::Window { exe: "Liftoff.exe".into(), title: "Liftoff".into() };
         assert_eq!(
