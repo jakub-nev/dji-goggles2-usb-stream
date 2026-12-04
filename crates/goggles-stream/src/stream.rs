@@ -1,7 +1,8 @@
 //! The sender loop: capture -> GPU convert -> NVENC -> goggles at a fixed fps tick, nothing queued.
 //!
-//! One thread. Each tick takes the newest captured frame (or repeats the last one, so the goggles get
-//! a steady stream on a still screen), encodes it, and sends it at once if the flow control allows.
+//! One thread. A frame is encoded as soon as Windows delivers it, at most one per frame period (a faster
+//! monitor's extra frames are skipped); after two periods with nothing new the last frame is repeated,
+//! so the goggles keep getting a stream on a still screen. Each frame is sent at once if flow control allows.
 //! PC delay: from Windows handing us the frame to the end of its USB write (tick wait, conversion,
 //! encoding, USB). "vs monitor": from the frame's own timestamp, roughly when the monitor shows it, to
 //! the same point; negative when the goggles get the frame before the monitor shows it.
@@ -104,21 +105,38 @@ pub fn run(o: Options) -> Result<(), String> {
 
     let period = Duration::from_secs_f64(1.0 / o.fps as f64);
     let start = Instant::now();
-    let (mut next, mut last_stat) = (start, start);
+    let repeat_after = 2 * period;
+    let (mut last_encode, mut last_stat) = (start, start);
     let mut nv12 = None; // the last converted frame, repeated when nothing new arrives
     let (mut arrived_at, mut shown_at) = (0, 0);
     let (mut force_idr, mut was_ready) = (true, false);
     let mut stats = Stats::default();
     while o.seconds.is_none_or(|s| start.elapsed().as_secs_f64() < s) {
-        // fixed tick; when more than a period late, start over from now rather than burst
-        next += period;
-        let now = Instant::now();
-        if next > now {
-            std::thread::sleep(next - now);
-        } else if now - next > period {
-            next = now;
+        // at most one frame per period
+        if let Some(wait) = (last_encode + period).checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait);
+        }
+        // then the newest frame as soon as there is one, or the last one again at repeat_at
+        let repeat_at = last_encode + repeat_after;
+        let mut new = false;
+        let mut picked_at = 0;
+        loop {
+            if let Some(f) = capture.latest()? {
+                picked_at = qpc_100ns();
+                nv12 = Some(converter.convert(f.texture, f.width, f.height)?.clone());
+                (arrived_at, shown_at) = (f.arrived_100ns, f.time_100ns);
+                new = true;
+                break;
+            }
+            match repeat_at.checked_duration_since(Instant::now()) {
+                Some(left) => {
+                    capture.wait_frame(left);
+                }
+                None => break,
+            }
         }
         let now = Instant::now();
+        last_encode = now;
 
         session.poll(now);
         for m in session.take_messages() {
@@ -132,16 +150,10 @@ pub fn run(o: Options) -> Result<(), String> {
             stats.idr_requests += 1;
         }
 
-        let new = match capture.latest()? {
-            Some(f) => {
-                nv12 = Some(converter.convert(f.texture, f.width, f.height)?.clone());
-                (arrived_at, shown_at) = (f.arrived_100ns, f.time_100ns);
-                true
-            }
-            None => false,
-        };
         let Some(frame) = &nv12 else { continue };
+        let encode_start = qpc_100ns();
         let au = app_layout(&encoder.encode(frame, force_idr)?);
+        let encoded_at = qpc_100ns();
         force_idr = false;
         let (idr, fits) = (is_idr_au(&au), au.len() <= MAX_FRAME);
         let (send, want_idr) = flow.decide(ready, idr, ready && fits, now);
@@ -149,12 +161,13 @@ pub fn run(o: Options) -> Result<(), String> {
             force_idr = true;
             stats.idr_requests += 1;
         }
-        let (mut delay, mut vs_monitor) = (None, None);
+        let (mut delay, mut vs_monitor, mut stages) = (None, None, None);
         if send {
             let t_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
             session.send_au(&au, t_ms)?;
+            let done = qpc_100ns();
+            stages = Some((picked_at - arrived_at, encode_start - picked_at, encoded_at - encode_start, done - encoded_at));
             if new {
-                let done = qpc_100ns();
                 delay = Some((done - arrived_at) as f64 / 10_000.0);
                 vs_monitor = Some((done - shown_at) as f64 / 10_000.0);
             }
@@ -175,8 +188,11 @@ pub fn run(o: Options) -> Result<(), String> {
         if let Some(t) = &trace {
             let ms = |v: Option<f64>| v.map_or("-".into(), |d| format!("{d:.2}"));
             let (d, m) = (ms(delay), ms(vs_monitor));
+            let st = stages.map_or("-".into(), |(a, b, c, e)| {
+                format!("{:.2}/{:.2}/{:.2}/{:.2}", a as f64 / 1e4, b as f64 / 1e4, c as f64 / 1e4, e as f64 / 1e4)
+            });
             let line = format!(
-                "{:.3} frame {} idr={} new={} sent={} fits={} delay_ms={d} vs_monitor_ms={m}\n",
+                "{:.3} frame {} idr={} new={} sent={} fits={} delay_ms={d} vs_monitor_ms={m} wait/convert/encode/usb_ms={st}\n",
                 start.elapsed().as_secs_f64() * 1000.0,
                 au.len(),
                 idr as u8,
