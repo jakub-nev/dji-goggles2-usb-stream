@@ -78,3 +78,70 @@ pub fn app_layout(au: &[u8]) -> Vec<u8> {
         .flat_map(|n| [&[0, 0, 0, 1][..], n].concat())
         .collect()
 }
+
+/// Checks an access unit against what the goggles' decoder takes (the DJI app's stream): one slice per
+/// frame, and in an SPS Baseline profile, at most one reference frame and 1920×1080. The error says
+/// which rule an encoder broke, in words a pilot can pass on.
+pub fn goggles_rules(au: &[u8]) -> Result<(), String> {
+    let nals = split_nals(au);
+    let slices = nals.iter().filter(|n| matches!(nal_type(n), 1 | 5)).count();
+    if slices != 1 {
+        return Err(format!("the encoder makes {slices} slices per frame; the goggles need 1"));
+    }
+    for nal in nals.iter().filter(|n| nal_type(n) == 7) {
+        // the profile first: other profiles have SPS fields parse_sps doesn't read
+        let profile = nal.get(1).copied().unwrap_or(0);
+        if profile != 66 {
+            return Err(format!("the encoder uses H.264 profile {profile}; the goggles need Baseline (66)"));
+        }
+        let sps = parse_sps(nal)?;
+        if sps.num_ref_frames > 1 {
+            return Err(format!("the encoder makes {} reference frames; the goggles need 1", sps.num_ref_frames));
+        }
+        if (sps.width, sps.height) != (1920, 1080) {
+            return Err(format!("the encoder makes {}×{}; the goggles need 1920×1080", sps.width, sps.height));
+        }
+    }
+    Ok(())
+}
+
+/// The last SPS and PPS seen, put back in front of an IDR that comes without them (the goggles need
+/// them before every IDR; some encoders send them once).
+#[derive(Default)]
+pub struct ParamSets {
+    sps: Vec<u8>,
+    pps: Vec<u8>,
+}
+
+impl ParamSets {
+    /// Remembers SPS and PPS from an Annex-B sequence header (MF_MT_MPEG_SEQUENCE_HEADER).
+    pub fn remember_header(&mut self, header: &[u8]) {
+        for nal in split_nals(header) {
+            match nal_type(nal) {
+                7 => self.sps = nal.to_vec(),
+                8 => self.pps = nal.to_vec(),
+                _ => {}
+            }
+        }
+    }
+
+    /// The access unit with 4-byte start codes, and the remembered SPS and PPS in front if it is an
+    /// IDR without them.
+    pub fn fill(&mut self, au: &[u8]) -> Vec<u8> {
+        self.remember_header(au);
+        let nals = split_nals(au);
+        let has = |t: u8| nals.iter().any(|n| nal_type(n) == t);
+        let mut out = Vec::with_capacity(au.len() + self.sps.len() + self.pps.len() + 8);
+        if has(5) && !(has(7) && has(8)) && !self.sps.is_empty() && !self.pps.is_empty() {
+            for n in [&self.sps, &self.pps] {
+                out.extend([0, 0, 0, 1]);
+                out.extend_from_slice(n);
+            }
+        }
+        for n in nals {
+            out.extend([0, 0, 0, 1]);
+            out.extend_from_slice(n);
+        }
+        out
+    }
+}
