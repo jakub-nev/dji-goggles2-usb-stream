@@ -739,6 +739,7 @@ dependencies = [
  "libloading 0.9.1",
  "nusb",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
