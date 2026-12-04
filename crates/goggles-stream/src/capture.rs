@@ -42,6 +42,8 @@ pub struct CapturedFrame<'a> {
 
 impl Drop for Capture {
     /// Ends the capture now rather than at the last COM release, so a restarted stream starts clean.
+    /// Never capture a window of the dropping thread itself: releasing then waits for that thread and
+    /// deadlocks (seen in tests; the app only captures other programs' windows and monitors).
     fn drop(&mut self) {
         let _ = self._session.Close();
         let _ = self.pool.Close();
@@ -345,9 +347,13 @@ mod tests {
         }
     }
 
-    /// A visible 640x480 top-level window with the given title.
-    fn test_window(title: windows::core::PCWSTR) -> HWND {
-        unsafe {
+    /// A visible 640x480 top-level window with the given title, owned by its own thread with a message
+    /// loop, as any app's window is. Captured from the window's own thread, releasing the capture can
+    /// deadlock (it waits for that thread, blocked in the release); the app only captures other programs.
+    /// Close it with close().
+    fn test_window(title: &'static str) -> HWND {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
             let instance = GetModuleHandleW(None).unwrap().into();
             let class = WNDCLASSW {
                 lpfnWndProc: Some(wndproc),
@@ -357,13 +363,28 @@ mod tests {
                 ..Default::default()
             };
             RegisterClassW(&class); // a second registration fails harmlessly
+            let title = windows::core::HSTRING::from(title);
             let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
-            CreateWindowExW(WINDOW_EX_STYLE::default(), w!("GogglesStreamCaptureTest"), title, style, 100, 100, 640, 480, None, None, Some(instance), None)
-                .unwrap()
-        }
+            let hwnd = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("GogglesStreamCaptureTest"), &title, style, 100, 100, 640, 480, None, None, Some(instance), None)
+                .unwrap();
+            tx.send(hwnd.0 as isize).unwrap();
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+        HWND(rx.recv().unwrap() as _)
+    }
+
+    fn close(hwnd: HWND) {
+        unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
     }
 
     unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if m == WM_DESTROY {
+            unsafe { PostQuitMessage(0) }; // ends the window's thread
+        }
         unsafe { DefWindowProcW(h, m, w, l) }
     }
 
@@ -373,21 +394,21 @@ mod tests {
         // capture so the app looks for the program's window again, instead of freezing on the old one
         d3d::init_process();
         let device = d3d::create_device().unwrap();
-        let hwnd = test_window(w!("goggles-stream hide test"));
+        let hwnd = test_window("goggles-stream hide test");
         let mut cap = Capture::start(&device, Source::Window(hwnd)).unwrap();
         assert!(poll_until(&mut cap, 2.0, |g| matches!(g, Ok(Some(_)))));
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         assert!(poll_until(&mut cap, 2.0, |g| matches!(g, Err(e) if e.contains("closed"))), "a hidden window is gone");
-        unsafe { DestroyWindow(hwnd).unwrap() };
+        close(hwnd);
     }
 
     #[test]
     fn window_resize_minimize_close() {
         d3d::init_process();
         let device = d3d::create_device().unwrap();
-        let hwnd = test_window(w!("goggles-stream capture test"));
+        let hwnd = test_window("goggles-stream capture test");
         assert_eq!(find_window("GOGGLES-STREAM capture"), Some(hwnd), "found case-insensitively");
 
         let mut cap = Capture::start(&device, Source::Window(hwnd)).unwrap();
@@ -407,7 +428,7 @@ mod tests {
         }
         assert!(!poll_until(&mut cap, 1.0, |g| g.is_err()), "minimized is not an error");
 
-        unsafe { DestroyWindow(hwnd).unwrap() };
+        close(hwnd);
         assert!(poll_until(&mut cap, 2.0, |g| matches!(g, Err(e) if e == "the captured window was closed")));
     }
 }

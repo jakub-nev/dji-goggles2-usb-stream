@@ -57,11 +57,16 @@ impl App {
         app
     }
 
-    /// (Re)starts the engine. It always runs, to watch the goggles; it streams unless stopped or nothing is chosen.
+    /// Starts the engine once, or hands it new settings: it keeps its goggles session (a new session after a
+    /// change was refused by the goggles until replugged). It always runs, to watch the goggles; it streams
+    /// unless stopped or nothing is chosen.
     fn start(&mut self) {
-        self.engine = None; // stops the old one first
         let choice = if self.stopped { None } else { self.settings.choice.clone() };
-        self.engine = Some(Engine::start(choice, self.settings.fps, self.settings.kbps_to_use()));
+        let (fps, kbps) = (self.settings.fps, self.settings.kbps_to_use());
+        match &self.engine {
+            Some(e) => e.update(choice, fps, kbps),
+            None => self.engine = Some(Engine::start(choice, fps, kbps)),
+        }
     }
 
     fn save(&mut self) {
