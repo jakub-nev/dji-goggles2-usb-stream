@@ -56,7 +56,8 @@ fn show_running_copy() {
 /// logged). Written by the window's thread, never the frame loop.
 fn log_line(time: &str, s: &Status, driver: &DriverState) -> String {
     let source = s.source.as_deref().unwrap_or("-");
-    let mut line = format!("{time} {driver:?} | {} | {source} | {:.0} fps | PC delay {:.1} ms", s.goggles, s.fps, s.delay_p50_ms);
+    let encoder = if s.encoder.is_empty() { String::new() } else { format!(" | {}", s.encoder) };
+    let mut line = format!("{time} {driver:?} | {} | {source}{encoder} | {:.0} fps | PC delay {:.1} ms", s.goggles, s.fps, s.delay_p50_ms);
     if let Some(e) = &s.error {
         line += &format!(" | error: {e}");
     }
@@ -287,6 +288,10 @@ impl eframe::App for App {
                 if q.changed() {
                     self.settings.kbps = mbit * 1000; // only the pilot's own change is saved
                 }
+                let encoder = self.engine.as_ref().map(|e| e.status().encoder).unwrap_or_default();
+                if !encoder.is_empty() {
+                    ui.label(format!("Encoder: {encoder}"));
+                }
                 let done = |r: &egui::Response| r.drag_stopped() || (r.changed() && !r.dragged());
                 if done(&fps) || done(&q) {
                     self.save();
@@ -324,7 +329,7 @@ impl eframe::App for App {
         }
         // room for the lines (a long one wraps), plus the list or Advanced while open. Fixed sizes: measuring
         // the panel's content fed back into the window size and grew it off the screen
-        let height = 190.0 + if self.picker.is_some() { 230.0 } else { 0.0 } + if self.advanced { 70.0 } else { 0.0 };
+        let height = 190.0 + if self.picker.is_some() { 230.0 } else { 0.0 } + if self.advanced { 92.0 } else { 0.0 };
         if (self.height - height).abs() > 1.0 {
             self.height = height;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(480.0, height)));
@@ -369,11 +374,11 @@ mod tests {
             fps: 99.6,
             delay_p50_ms: 6.24,
             error: None,
-            encoder: String::new(),
+            encoder: "NVIDIA NVENC".into(),
         };
         assert_eq!(
             log_line("10:14:05", &s, &DriverState::WinUsb),
-            "10:14:05 WinUsb | Virtual Flight session up | Liftoff — Liftoff.exe | 100 fps | PC delay 6.2 ms"
+            "10:14:05 WinUsb | Virtual Flight session up | Liftoff — Liftoff.exe | NVIDIA NVENC | 100 fps | PC delay 6.2 ms"
         );
         let e = Status { error: Some("capture failed".into()), ..Status::default() };
         assert!(log_line("10:14:06", &e, &DriverState::NoDriver).ends_with("| error: capture failed"));
