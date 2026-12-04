@@ -4,7 +4,7 @@
 //! simulator mode 0b/1a -> 1C. The session is up when 0b/1a is answered with status 00.
 use crate::duml::*;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -29,8 +29,11 @@ pub trait Goggles: Send + Sync {
     fn write(&self, data: &[u8]) -> Result<(), UsbError>;
 }
 
-/// Opens the goggles; Ok(None) while none are plugged in.
-pub type Opener = Box<dyn FnMut() -> Result<Option<Arc<dyn Goggles>>, String> + Send>;
+type Opened = Result<Option<Arc<dyn Goggles>>, String>;
+
+/// Opens the goggles; Ok(None) while none are plugged in. Runs on its own thread: USB enumeration
+/// can take ~140 ms on Windows, and poll() must never wait for it.
+pub type Opener = Box<dyn FnMut() -> Opened + Send>;
 
 /// One USB connection: the device and its reader thread.
 struct Link {
@@ -46,7 +49,8 @@ struct Link {
 }
 
 pub struct Session {
-    open: Opener,
+    open: Option<Opener>,                       // None while an attempt runs on its thread
+    opening: Option<Receiver<(Opener, Opened)>>, // that attempt's result, with the opener back
     link: Option<Link>,
     ready: bool,
     identity: Option<String>,
@@ -62,7 +66,8 @@ pub struct Session {
 impl Session {
     pub fn new(open: Opener) -> Self {
         Session {
-            open,
+            open: Some(open),
+            opening: None,
             link: None,
             ready: false,
             identity: None,
@@ -78,9 +83,28 @@ impl Session {
 
     pub fn poll(&mut self, now: Instant) {
         if self.link.is_none() {
-            if self.next_try.is_none_or(|t| now >= t) {
+            if let Some(rx) = &self.opening {
+                match rx.try_recv() {
+                    Ok((open, opened)) => {
+                        (self.open, self.opening) = (Some(open), None);
+                        self.connect(opened);
+                    }
+                    Err(TryRecvError::Disconnected) => {
+                        self.opening = None; // the opener panicked; nothing left to retry with
+                        self.say("can't open: the USB scan crashed; restart the app");
+                    }
+                    Err(TryRecvError::Empty) => {}
+                }
+            } else if self.next_try.is_none_or(|t| now >= t)
+                && let Some(mut open) = self.open.take()
+            {
                 self.next_try = Some(now + RETRY_S);
-                self.connect();
+                let (tx, rx) = channel();
+                std::thread::spawn(move || {
+                    let opened = open();
+                    let _ = tx.send((open, opened));
+                });
+                self.opening = Some(rx);
             }
             return;
         }
@@ -106,8 +130,8 @@ impl Session {
         self.keep_alive(now);
     }
 
-    fn connect(&mut self) {
-        let dev = match (self.open)() {
+    fn connect(&mut self, opened: Opened) {
+        let dev = match opened {
             Ok(Some(dev)) => dev,
             Ok(None) => return self.say("waiting for the goggles on USB (USB-A to USB-C cable)"),
             Err(e) => return self.say(format!("can't open: {e}")),
