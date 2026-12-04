@@ -9,6 +9,8 @@ mod convert;
 #[cfg(windows)]
 mod d3d;
 #[cfg(windows)]
+mod engine;
+#[cfg(windows)]
 mod nvenc;
 #[cfg(windows)]
 mod stream;
@@ -37,7 +39,7 @@ fn main() {
         return handshake(seconds.unwrap_or(10.0));
     }
     #[cfg(windows)]
-    if let Err(e) = options(&args).and_then(stream::run) {
+    if let Err(e) = options(&args).and_then(|o| stream::run(o, &stream::Control::default())) {
         fail(&e);
     }
     #[cfg(not(windows))]
