@@ -1,0 +1,110 @@
+//! goggles-stream: a Windows window or monitor in DJI Goggles 2 (Virtual Flight) over a USB-A to USB-C cable.
+//!
+//! Usage: goggles-stream [--window TITLE | --monitor N] [--fps 100] [--kbps 25000] [--seconds S] [--trace FILE]
+//!        goggles-stream --handshake [--seconds S]   only the goggles session: prints its status lines
+#[cfg(windows)]
+mod capture;
+#[cfg(windows)]
+mod convert;
+#[cfg(windows)]
+mod d3d;
+#[cfg(windows)]
+mod nvenc;
+#[cfg(windows)]
+mod stream;
+mod usb;
+
+use goggles::session::Session;
+use std::time::{Duration, Instant};
+
+fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
+
+fn number<T: std::str::FromStr>(args: &[String], name: &str) -> Option<T> {
+    flag(args, name).map(|v| v.parse().unwrap_or_else(|_| fail(&format!("{name} takes a number, not {v:?}"))))
+}
+
+fn fail(msg: &str) -> ! {
+    eprintln!("goggles-stream: {msg}");
+    std::process::exit(1);
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let seconds = number::<f64>(&args, "--seconds");
+    if args.iter().any(|a| a == "--handshake") {
+        return handshake(seconds.unwrap_or(10.0));
+    }
+    #[cfg(windows)]
+    if let Err(e) = options(&args).and_then(stream::run) {
+        fail(&e);
+    }
+    #[cfg(not(windows))]
+    fail("streaming is Windows only until part 3; --handshake works here");
+}
+
+/// The streaming options; a typo or an impossible value is an error, never a silent default
+/// (a mistyped --window would otherwise stream the whole desktop).
+#[cfg(windows)]
+fn options(args: &[String]) -> Result<stream::Options, String> {
+    const KNOWN: [&str; 6] = ["--window", "--monitor", "--fps", "--kbps", "--seconds", "--trace"];
+    for pair in args.chunks(2) {
+        if !KNOWN.contains(&pair[0].as_str()) {
+            return Err(format!("unknown option {:?} (options: {})", pair[0], KNOWN.join(" ")));
+        }
+        if pair.len() < 2 {
+            return Err(format!("{} needs a value", pair[0]));
+        }
+    }
+    fn value<T: std::str::FromStr>(args: &[String], name: &str, ok: impl Fn(&T) -> bool, range: &str) -> Result<Option<T>, String> {
+        match flag(args, name) {
+            None => Ok(None),
+            Some(v) => match v.parse() {
+                Ok(n) if ok(&n) => Ok(Some(n)),
+                _ => Err(format!("{name} takes {range}, not {v:?}")),
+            },
+        }
+    }
+    Ok(stream::Options {
+        window: flag(args, "--window").map(String::from),
+        monitor: value(args, "--monitor", |_: &usize| true, "a monitor number")?.unwrap_or(0),
+        fps: value(args, "--fps", |n: &u32| (1..=240).contains(n), "1 to 240")?.unwrap_or(100),
+        kbps: value(args, "--kbps", |n: &u32| (500..=100_000).contains(n), "500 to 100000")?.unwrap_or(25_000),
+        seconds: value(args, "--seconds", |n: &f64| *n > 0.0, "a positive number")?,
+        trace: flag(args, "--trace").map(String::from),
+    })
+}
+
+fn handshake(seconds: f64) {
+    let mut session = Session::new(Box::new(usb::open_goggles));
+    let end = Instant::now() + Duration::from_secs_f64(seconds);
+    while Instant::now() < end {
+        session.poll(Instant::now());
+        for m in session.take_messages() {
+            println!("goggles: {m}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    session.close();
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn options_reject_typos_and_impossible_values() {
+        let o = options(&args(&["--window", "Brave", "--fps", "60"])).unwrap();
+        assert_eq!((o.window.as_deref(), o.fps, o.kbps), (Some("Brave"), 60, 25_000));
+        // a typo must not quietly stream the whole desktop instead of one window
+        assert!(options(&args(&["--windw", "Brave"])).unwrap_err().contains("--windw"));
+        assert!(options(&args(&["--fps", "0"])).is_err());
+        assert!(options(&args(&["--kbps", "5000000"])).is_err());
+        assert!(options(&args(&["--window"])).is_err(), "a flag without its value");
+    }
+}
