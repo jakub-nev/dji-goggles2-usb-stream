@@ -136,7 +136,6 @@ pub fn blocks_bgra(device: &ID3D11Device, seed: u32) -> ID3D11Texture2D {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Graphics::Dxgi::*;
 
     #[test]
     fn device_is_on_the_high_performance_adapter() {
