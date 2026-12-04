@@ -7,6 +7,8 @@ mod capture;
 mod convert;
 #[cfg(windows)]
 mod d3d;
+#[cfg(windows)]
+mod nvenc;
 mod usb;
 
 use goggles::session::Session;
