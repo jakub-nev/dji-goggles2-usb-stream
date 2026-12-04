@@ -20,6 +20,7 @@ LicenseFile=..\LICENSE
 OutputDir=..\target\installer
 OutputBaseFilename=Goggles2Stream-setup
 UninstallDisplayIcon={app}\goggles-stream.exe
+SetupIconFile=..\crates\goggles-stream\assets\goggles-stream.ico
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
