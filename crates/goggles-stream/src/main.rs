@@ -9,6 +9,8 @@ mod convert;
 #[cfg(windows)]
 mod d3d;
 #[cfg(windows)]
+mod driver;
+#[cfg(windows)]
 mod engine;
 #[cfg(windows)]
 mod nvenc;
@@ -41,6 +43,21 @@ fn main() {
     let seconds = number::<f64>(&args, "--seconds");
     if args.iter().any(|a| a == "--handshake") {
         return handshake(seconds.unwrap_or(10.0));
+    }
+    #[cfg(windows)]
+    if args.first().is_some_and(|a| a == "--driver-state") {
+        return println!("{:?}", driver::detect());
+    }
+    // the elevated half of the app's "Set up" button: report a failure in the given file
+    #[cfg(windows)]
+    if args.first().is_some_and(|a| a == "--setup-driver") {
+        if let Err(e) = driver::setup() {
+            if let Some(report) = args.get(1) {
+                let _ = std::fs::write(report, &e);
+            }
+            fail(&e);
+        }
+        return;
     }
     #[cfg(windows)]
     if let Err(e) = options(&args).and_then(|o| stream::run(o, &stream::Control::default())) {
