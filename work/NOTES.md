@@ -578,3 +578,11 @@ Spec `docs/superpowers/specs/2026-12-04-other-graphics-cards-design.md`, plan `d
 - **Run 2 (NVENC, 60 s, same screen):** 0 dropped, largest frame 31 KB (its one-frame buffer holds tightly), PC delay p50 10.0 ms, encode p50 6.6 ms. Owner: "looked good".
 - **Run 3:** installed 0.3.0 from the Start menu picked NVENC by itself: session up, ~68 fps, PC delay ~11 ms. Owner: "looked good".
 - **Seen in passing:** `sources::tests::list_has_the_primary_monitor_first_and_not_ourselves` matched "ourselves" by exe name, so it failed whenever a parallel capture-test process of the same exe had a window up. It now matches by process ID, as `list()` does.
+- **Final review fixes (branch `other-gpus`):**
+  - `parse_sps` now reads SPS of POC types 0 and 1. Before, it read them as 16×7680 or the wrong reference count.
+  - An ignored keyframe request ends the run after 5 frames; the engine's restart gives a new encoder, whose first frame is a keyframe.
+  - Three oversize keyframes in a row show a plain-words error. log.txt counts frames too big each second.
+  - The MF path is strictly one frame in, one out (held-back frame support removed: it could lose a frame).
+  - `IMFActivate::ShutdownObject` runs on every exit.
+  - `mfplat.dll` is delay-loaded, because Windows N without the Media Feature Pack couldn't start the app at all.
+  - **Found while checking imports:** every build since part 1 imported `VCRUNTIME140.dll` (the Visual C++ runtime, not part of Windows). On a PC without that redistributable, the app couldn't start. The C runtime is now linked in (`+crt-static`, `.cargo/config.toml`). `dumpbin /imports`: no VCRUNTIME, no api-ms-win-crt, mfplat only in the delay-load section.
