@@ -1,0 +1,2 @@
+// The program icon (Explorer, Start menu, taskbar, installer). goggles-stream.ico comes from make_icon.py.
+1 ICON "goggles-stream.ico"

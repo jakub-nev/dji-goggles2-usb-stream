@@ -14,6 +14,44 @@ use std::time::{Duration, Instant};
 
 pub const APP_NAME: &str = "Goggles 2 Stream";
 
+/// One copy of the app per user session: a second one couldn't reach the goggles ("can't open … another
+/// copy"), so it brings the first one's window forward and quits.
+struct InstanceGuard(windows::Win32::Foundation::HANDLE);
+
+impl InstanceGuard {
+    fn acquire(name: &str) -> Option<InstanceGuard> {
+        use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+        let name = windows::core::HSTRING::from(format!(r"Local\{name}")); // this user's session only
+        let h = unsafe { windows::Win32::System::Threading::CreateMutexW(None, false, &name) }.ok()?;
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe {
+                let _ = CloseHandle(h);
+            }
+            return None;
+        }
+        Some(InstanceGuard(h))
+    }
+}
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// Brings the running copy's window to the front (restored if minimized).
+fn show_running_copy() {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow};
+    if let Ok(hwnd) = unsafe { FindWindowW(None, &windows::core::HSTRING::from(APP_NAME)) } {
+        unsafe {
+            let _ = ShowWindow(hwnd, if IsIconic(hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
 /// One line a second of %APPDATA%\Goggles2Stream\log.txt: what support needs (the spec: PC delay shown and
 /// logged). Written by the window's thread, never the frame loop.
 fn log_line(time: &str, s: &Status, driver: &DriverState) -> String {
@@ -38,14 +76,37 @@ fn open_log() -> Option<std::io::LineWriter<std::fs::File>> {
     std::fs::File::create(path).ok().map(std::io::LineWriter::new)
 }
 
-/// A 32×32 green dot: the window's icon.
-fn icon_rgba() -> Vec<u8> {
-    let mut px = Vec::with_capacity(32 * 32 * 4);
-    for y in 0..32 {
-        for x in 0..32 {
-            let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
-            let inside = dx * dx + dy * dy <= 14.0 * 14.0;
-            px.extend(if inside { [40, 190, 90, 255] } else { [0, 0, 0, 0] });
+/// The app icon's shape, as assets/make_icon.py draws it for the program file: a green disc, a darker ring,
+/// a white "play" triangle. None outside the disc. (x, y) in a unit square.
+fn icon_pixel(x: f32, y: f32) -> Option<[f32; 3]> {
+    let r = ((x - 0.5).powi(2) + (y - 0.5).powi(2)).sqrt();
+    if r > 0.47 {
+        None
+    } else if x >= 0.40 && (y - 0.5).abs() <= (0.72 - x) * (0.20 / 0.32) {
+        Some([255.0, 255.0, 255.0])
+    } else if r > 0.41 {
+        Some([24.0, 130.0, 60.0])
+    } else {
+        Some([40.0, 190.0, 90.0])
+    }
+}
+
+/// The window's icon: icon_pixel at `size`, 4×4 supersampled for smooth edges.
+fn icon_rgba(size: u32) -> Vec<u8> {
+    let mut px = Vec::with_capacity((size * size * 4) as usize);
+    for py in 0..size {
+        for px_x in 0..size {
+            let (mut sum, mut hits) = ([0.0f32; 3], 0.0f32);
+            for s in 0..16 {
+                let x = (px_x as f32 + ((s % 4) as f32 + 0.5) / 4.0) / size as f32;
+                let y = (py as f32 + ((s / 4) as f32 + 0.5) / 4.0) / size as f32;
+                if let Some(c) = icon_pixel(x, y) {
+                    (0..3).for_each(|i| sum[i] += c[i]);
+                    hits += 1.0;
+                }
+            }
+            let avg = |i: usize| if hits > 0.0 { (sum[i] / hits).round() as u8 } else { 0 };
+            px.extend([avg(0), avg(1), avg(2), (hits / 16.0 * 255.0).round() as u8]);
         }
     }
     px
@@ -272,7 +333,11 @@ impl eframe::App for App {
 }
 
 pub fn run() -> Result<(), String> {
-    let icon = egui::IconData { rgba: icon_rgba(), width: 32, height: 32 };
+    let Some(_one_copy) = InstanceGuard::acquire("Goggles2Stream-6990E3ED") else {
+        show_running_copy();
+        return Ok(());
+    };
+    let icon = egui::IconData { rgba: icon_rgba(64), width: 64, height: 64 };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title(APP_NAME).with_inner_size([480.0, 160.0]).with_resizable(false).with_icon(icon),
         ..Default::default()
@@ -283,6 +348,16 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_copy_holds_the_guard() {
+        // a second copy couldn't reach the goggles anyway ("can't open … another copy"): it shows the first instead
+        let name = format!("Goggles2Stream-test-{}", std::process::id());
+        let first = InstanceGuard::acquire(&name).expect("the first copy gets it");
+        assert!(InstanceGuard::acquire(&name).is_none(), "a second copy must not");
+        drop(first);
+        assert!(InstanceGuard::acquire(&name).is_some(), "free again once the first copy quits");
+    }
 
     #[test]
     fn log_line_has_what_support_needs() {
