@@ -4,6 +4,8 @@
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod convert;
+#[cfg(windows)]
 mod d3d;
 mod usb;
 
