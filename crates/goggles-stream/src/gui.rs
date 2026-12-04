@@ -58,6 +58,9 @@ fn log_line(time: &str, s: &Status, driver: &DriverState) -> String {
     let source = s.source.as_deref().unwrap_or("-");
     let encoder = if s.encoder.is_empty() { String::new() } else { format!(" | {}", s.encoder) };
     let mut line = format!("{time} {driver:?} | {} | {source}{encoder} | {:.0} fps | PC delay {:.1} ms", s.goggles, s.fps, s.delay_p50_ms);
+    if s.oversize > 0 {
+        line += &format!(" | {} frames too big", s.oversize);
+    }
     if let Some(e) = &s.error {
         line += &format!(" | error: {e}");
     }
@@ -365,6 +368,15 @@ mod tests {
     }
 
     #[test]
+    fn log_line_counts_frames_too_big() {
+        // dropped as too big for the goggles: the reason for a frozen picture, in the log users attach
+        let s = Status { fps: 3.0, oversize: 12, ..Status::default() };
+        assert!(log_line("10:14:05", &s, &DriverState::WinUsb).ends_with(" | 12 frames too big"));
+        let s = Status { fps: 99.0, ..Status::default() };
+        assert!(!log_line("10:14:05", &s, &DriverState::WinUsb).contains("too big"));
+    }
+
+    #[test]
     fn log_line_has_what_support_needs() {
         let s = Status {
             goggles: "Virtual Flight session up".into(),
@@ -375,6 +387,7 @@ mod tests {
             delay_p50_ms: 6.24,
             error: None,
             encoder: "NVIDIA NVENC".into(),
+            oversize: 0,
         };
         assert_eq!(
             log_line("10:14:05", &s, &DriverState::WinUsb),

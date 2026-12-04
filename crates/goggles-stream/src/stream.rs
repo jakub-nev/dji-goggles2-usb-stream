@@ -35,6 +35,8 @@ pub struct Status {
     pub error: Option<String>,
     /// The encoder in use, once a run started (for the window's Advanced section and the log).
     pub encoder: String,
+    /// Frames dropped in the last second as too big for the goggles.
+    pub oversize: u32,
 }
 
 /// How the app stops the loop and reads its status.
@@ -67,6 +69,18 @@ fn next_slot(prev: Instant, now: Instant, period: Duration) -> Instant {
 
 /// What to say while a source has sent no picture yet. Monitors are labelled "Whole screen …" (app) or
 /// "monitor …" (command line); anything else is a window, which sends nothing while minimized.
+/// What to tell the pilot after `in_a_row` keyframes too big for the goggles: all dropped, so the picture
+/// stays frozen. One or two happen; the next one usually fits.
+fn keyframe_hint(in_a_row: u32, bytes: usize) -> Option<String> {
+    (in_a_row >= 3).then(|| {
+        format!(
+            "keyframes come out at {} KB and the goggles take {} KB, so the picture can't update: lower the quality in Advanced",
+            bytes / 1000,
+            MAX_FRAME / 1000
+        )
+    })
+}
+
 fn no_picture_hint(what: &str) -> String {
     if what.starts_with("Whole screen") || what.starts_with("monitor ") {
         format!("no picture yet from {what}")
@@ -189,6 +203,7 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
     let (mut ready_since, mut last_idr) = (Instant::now(), Instant::now());
     let mut stats = Stats::default();
     let mut warned_no_picture = false;
+    let mut big_keyframes = 0; // in a row
     while o.seconds.is_none_or(|s| start.elapsed().as_secs_f64() < s)
         && !ctrl.stop.load(Ordering::SeqCst)
         && !ctrl.restart.load(Ordering::SeqCst)
@@ -259,10 +274,13 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
             let au = app_layout(&encoder.encode(frame, force_idr)?);
             let encoded_at = qpc_100ns();
             force_idr = false;
-            if au.is_empty() {
-                continue; // held back by the encoder (Media Foundation): it comes with the next frame
-            }
             let (idr, fits) = (is_idr_au(&au), au.len() <= MAX_FRAME);
+            if idr {
+                big_keyframes = if fits { 0 } else { big_keyframes + 1 };
+                if let Some(hint) = keyframe_hint(big_keyframes, au.len()) {
+                    ctrl.status.lock().unwrap().error = Some(hint);
+                }
+            }
             let (send, want_idr) = flow.decide(ready, idr, ready && fits, now);
             if want_idr {
                 force_idr = true;
@@ -320,6 +338,7 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
                 st.fps = (stats.sent as f64 / secs) as f32;
                 st.delay_p50_ms = percentile(&mut stats.delays, 50.0) as f32;
                 st.streaming = stats.sent > 0;
+                st.oversize = stats.oversize;
                 if stats.sent > 0 {
                     st.error = None;
                 }
@@ -355,6 +374,14 @@ mod tests {
         assert!(idr_due(s(1.6), s(1.0)), "and at 1.5 s");
         assert!(!idr_due(s(10.0), s(8.4)));
         assert!(idr_due(s(20.0), s(15.0)), "then every 15 s of clock time, however few frames a still screen makes");
+    }
+
+    #[test]
+    fn keyframes_too_big_get_a_hint() {
+        // every one dropped leaves the goggles on the last picture: the window must say why
+        assert_eq!(keyframe_hint(2, 70_000), None, "one or two can happen; the next one usually fits");
+        let h = keyframe_hint(3, 70_000).unwrap();
+        assert!(h.contains("70 KB") && h.contains("56 KB") && h.contains("quality"), "{h}");
     }
 
     #[test]
