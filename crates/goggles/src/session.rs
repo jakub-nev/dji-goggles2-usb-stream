@@ -13,7 +13,7 @@ const HEARTBEAT_S: Duration = Duration::from_millis(500);
 const LOST_S: Duration = Duration::from_secs(2);
 const RETRY_S: Duration = Duration::from_secs(1);
 const VF_HINT_S: Duration = Duration::from_secs(3);
-const READ_TIMEOUT: Duration = Duration::from_millis(500);
+const READ_TIMEOUT: Duration = Duration::from_millis(100); // bounds how long close() waits for the reader
 const HEARTBEAT_PAYLOAD: [u8; 6] = [0x00, 0x00, 0x20, 0x00, 0x00, 0x00];
 const SIM_MODE_PAYLOAD: [u8; 4] = [0x01, 0x01, 0x00, 0x00];
 

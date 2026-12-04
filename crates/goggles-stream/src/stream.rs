@@ -15,8 +15,31 @@ use goggles::flow::FlowControl;
 use goggles::h264::{app_layout, is_idr_au};
 use goggles::session::Session;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// What the app shows; updated by the loop.
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    /// The session's latest status line.
+    pub goggles: String,
+    pub ready: bool,
+    /// What is being captured, once it was found.
+    pub source: Option<String>,
+    pub streaming: bool,
+    pub fps: f32,
+    pub delay_p50_ms: f32,
+    pub error: Option<String>,
+}
+
+/// How the app stops the loop and reads its status.
+#[derive(Clone, Default)]
+pub struct Control {
+    pub stop: Arc<AtomicBool>,
+    pub status: Arc<Mutex<Status>>,
+}
 
 #[derive(Debug)]
 pub struct Options {
@@ -97,7 +120,8 @@ fn trace_writer(path: &str) -> Result<SyncSender<String>, String> {
     Ok(tx)
 }
 
-pub fn run(o: Options) -> Result<(), String> {
+/// Streams until `o.seconds` pass or `ctrl.stop` is set.
+pub fn run(o: Options, ctrl: &Control) -> Result<(), String> {
     d3d::init_process();
     let device = d3d::create_device().map_err(|e| format!("no Direct3D 11 GPU: {e}"))?;
     let (source, what) = match &o.window {
@@ -114,6 +138,7 @@ pub fn run(o: Options) -> Result<(), String> {
     let mut flow = FlowControl::new(Duration::from_secs(1));
     let trace = o.trace.as_deref().map(trace_writer).transpose()?;
     println!("sending {what} at {} fps, {} kbit/s to the goggles over USB (Ctrl+C stops)", o.fps, o.kbps);
+    *ctrl.status.lock().unwrap() = Status { source: Some(what.clone()), ..Status::default() };
 
     let period = Duration::from_secs_f64(1.0 / o.fps as f64);
     let start = Instant::now();
@@ -124,7 +149,7 @@ pub fn run(o: Options) -> Result<(), String> {
     let (mut force_idr, mut was_ready) = (true, false);
     let mut stats = Stats::default();
     let mut warned_no_picture = false;
-    while o.seconds.is_none_or(|s| start.elapsed().as_secs_f64() < s) {
+    while o.seconds.is_none_or(|s| start.elapsed().as_secs_f64() < s) && !ctrl.stop.load(Ordering::SeqCst) {
         // at most one frame per period
         if let Some(wait) = (last_encode + period).checked_duration_since(Instant::now()) {
             std::thread::sleep(wait);
@@ -156,6 +181,13 @@ pub fn run(o: Options) -> Result<(), String> {
             println!("goggles: {m}");
         }
         let ready = session.ready();
+        {
+            let mut st = ctrl.status.lock().unwrap();
+            if st.goggles != session.message() {
+                st.goggles = session.message().to_string();
+            }
+            st.ready = ready;
+        }
         let keyframe = session.take_need_keyframe() || (ready && !was_ready);
         was_ready = ready;
         if keyframe && flow.reset(now) {
@@ -163,66 +195,78 @@ pub fn run(o: Options) -> Result<(), String> {
             stats.idr_requests += 1;
         }
 
-        let Some(frame) = &nv12 else {
-            if !warned_no_picture && start.elapsed() > Duration::from_secs(2) {
-                println!("no picture yet from the {what}: is it minimized? Restore it, then it shows up by itself");
-                warned_no_picture = true;
-            }
-            continue;
-        };
-        let encode_start = qpc_100ns();
-        let au = app_layout(&encoder.encode(frame, force_idr)?);
-        let encoded_at = qpc_100ns();
-        force_idr = false;
-        let (idr, fits) = (is_idr_au(&au), au.len() <= MAX_FRAME);
-        let (send, want_idr) = flow.decide(ready, idr, ready && fits, now);
-        if want_idr {
-            force_idr = true;
-            stats.idr_requests += 1;
+        if nv12.is_none() && !warned_no_picture && start.elapsed() > Duration::from_secs(2) {
+            let msg = format!("no picture yet from the {what}: is it minimized? Restore it, then it shows up by itself");
+            println!("{msg}");
+            ctrl.status.lock().unwrap().error = Some(msg);
+            warned_no_picture = true;
         }
-        let (mut delay, mut vs_monitor, mut stages) = (None, None, None);
-        if send {
-            let t_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
-            session.send_au(&au, t_ms)?;
-            let done = qpc_100ns();
-            stages = Some((picked_at - arrived_at, encode_start - picked_at, encoded_at - encode_start, done - encoded_at));
+        // nothing is encoded while the goggles aren't ready: no GPU work for nobody; ready starts with an IDR
+        if let (true, Some(frame)) = (ready, &nv12) {
+            let encode_start = qpc_100ns();
+            let au = app_layout(&encoder.encode(frame, force_idr)?);
+            let encoded_at = qpc_100ns();
+            force_idr = false;
+            let (idr, fits) = (is_idr_au(&au), au.len() <= MAX_FRAME);
+            let (send, want_idr) = flow.decide(ready, idr, ready && fits, now);
+            if want_idr {
+                force_idr = true;
+                stats.idr_requests += 1;
+            }
+            let (mut delay, mut vs_monitor, mut stages) = (None, None, None);
+            if send {
+                let t_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
+                session.send_au(&au, t_ms)?;
+                let done = qpc_100ns();
+                stages = Some((picked_at - arrived_at, encode_start - picked_at, encoded_at - encode_start, done - encoded_at));
+                if new {
+                    delay = Some((done - arrived_at) as f64 / 10_000.0);
+                    vs_monitor = Some((done - shown_at) as f64 / 10_000.0);
+                }
+                stats.sent += 1;
+                stats.bytes += au.len();
+                stats.max = stats.max.max(au.len());
+            } else if ready {
+                stats.dropped += 1;
+                stats.oversize += u32::from(!fits);
+            }
             if new {
-                delay = Some((done - arrived_at) as f64 / 10_000.0);
-                vs_monitor = Some((done - shown_at) as f64 / 10_000.0);
+                stats.new += 1;
+            } else {
+                stats.repeat += 1;
             }
-            stats.sent += 1;
-            stats.bytes += au.len();
-            stats.max = stats.max.max(au.len());
-        } else if ready {
-            stats.dropped += 1;
-            stats.oversize += u32::from(!fits);
-        }
-        if new {
-            stats.new += 1;
-        } else {
-            stats.repeat += 1;
-        }
-        stats.delays.extend(delay);
-        stats.vs_monitor.extend(vs_monitor);
-        if let Some(t) = &trace {
-            let ms = |v: Option<f64>| v.map_or("-".into(), |d| format!("{d:.2}"));
-            let (d, m) = (ms(delay), ms(vs_monitor));
-            let st = stages.map_or("-".into(), |(a, b, c, e)| {
-                format!("{:.2}/{:.2}/{:.2}/{:.2}", a as f64 / 1e4, b as f64 / 1e4, c as f64 / 1e4, e as f64 / 1e4)
-            });
-            let line = format!(
-                "{:.3} frame {} idr={} new={} sent={} fits={} delay_ms={d} vs_monitor_ms={m} wait/convert/encode/usb_ms={st}\n",
-                start.elapsed().as_secs_f64() * 1000.0,
-                au.len(),
-                idr as u8,
-                new as u8,
-                send as u8,
-                fits as u8
-            );
-            let _ = t.try_send(line);
+            stats.delays.extend(delay);
+            stats.vs_monitor.extend(vs_monitor);
+            if let Some(t) = &trace {
+                let ms = |v: Option<f64>| v.map_or("-".into(), |d| format!("{d:.2}"));
+                let (d, m) = (ms(delay), ms(vs_monitor));
+                let st = stages.map_or("-".into(), |(a, b, c, e)| {
+                    format!("{:.2}/{:.2}/{:.2}/{:.2}", a as f64 / 1e4, b as f64 / 1e4, c as f64 / 1e4, e as f64 / 1e4)
+                });
+                let line = format!(
+                    "{:.3} frame {} idr={} new={} sent={} fits={} delay_ms={d} vs_monitor_ms={m} wait/convert/encode/usb_ms={st}\n",
+                    start.elapsed().as_secs_f64() * 1000.0,
+                    au.len(),
+                    idr as u8,
+                    new as u8,
+                    send as u8,
+                    fits as u8
+                );
+                let _ = t.try_send(line);
+            }
         }
         if now - last_stat >= Duration::from_secs(1) {
-            println!("{}", stats.line((now - last_stat).as_secs_f64(), session.failed()));
+            let secs = (now - last_stat).as_secs_f64();
+            {
+                let mut st = ctrl.status.lock().unwrap();
+                st.fps = (stats.sent as f64 / secs) as f32;
+                st.delay_p50_ms = percentile(&mut stats.delays, 50.0) as f32;
+                st.streaming = stats.sent > 0;
+                if stats.sent > 0 {
+                    st.error = None;
+                }
+            }
+            println!("{}", stats.line(secs, session.failed()));
             stats = Stats::default();
             last_stat = now;
         }

@@ -39,6 +39,14 @@ pub struct CapturedFrame<'a> {
     pub arrived_100ns: i64,
 }
 
+impl Drop for Capture {
+    /// Ends the capture now rather than at the last COM release, so a restarted stream starts clean.
+    fn drop(&mut self) {
+        let _ = self._session.Close();
+        let _ = self.pool.Close();
+    }
+}
+
 /// Now on the clock Graphics.Capture uses: QPC, in 100 ns units.
 pub fn qpc_100ns() -> i64 {
     let (mut count, mut freq) = (0, 0);
@@ -132,6 +140,9 @@ impl Capture {
             newest = Some(frame);
         }
         let Some(frame) = newest else { return Ok(None) };
+        if frame.ContentSize().is_ok_and(|s| s.Width <= 0 || s.Height <= 0) {
+            return Ok(None); // nothing to show (and fit_rect would divide by zero)
+        }
         self.take(&frame).map(Some).map_err(|e| format!("capture failed: {e}"))
     }
 

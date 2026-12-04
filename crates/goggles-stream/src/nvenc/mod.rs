@@ -27,6 +27,7 @@ pub struct Encoder {
     /// The registered input texture: the converter's output, which never changes.
     registered: Option<(ID3D11Texture2D, NV_ENC_REGISTERED_PTR)>,
     frame: u64,
+    _device: ID3D11Device, // NVENC holds a raw pointer to it
     _lib: libloading::Library,
 }
 
@@ -78,7 +79,7 @@ impl Encoder {
         let mut enc = null_mut();
         call!(api, null_mut::<c_void>(), nvEncOpenEncodeSessionEx(&mut open, &mut enc))?;
         // from here on, Drop cleans up
-        let mut me = Encoder { api, enc, bitstream: null_mut(), registered: None, frame: 0, _lib: lib };
+        let mut me = Encoder { api, enc, bitstream: null_mut(), registered: None, frame: 0, _device: device.clone(), _lib: lib };
 
         let mut preset: NV_ENC_PRESET_CONFIG = unsafe { std::mem::zeroed() };
         preset.version = NV_ENC_PRESET_CONFIG_VER;
