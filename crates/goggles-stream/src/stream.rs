@@ -145,7 +145,7 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
     let mut encoder = Encoder::new(&device, EncoderSettings { fps: o.fps, kbps: o.kbps })?;
     let mut flow = FlowControl::new(Duration::from_secs(1));
     let trace = o.trace.as_deref().map(trace_writer).transpose()?;
-    println!("sending {what} at {} fps, {} kbit/s to the goggles over USB (Ctrl+C stops)", o.fps, o.kbps);
+    out!("sending {what} at {} fps, {} kbit/s to the goggles over USB (Ctrl+C stops)", o.fps, o.kbps);
     *ctrl.status.lock().unwrap() = Status { source: Some(what.clone()), ..Status::default() };
 
     let period = Duration::from_secs_f64(1.0 / o.fps as f64);
@@ -186,7 +186,7 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
 
         session.poll(now);
         for m in session.take_messages() {
-            println!("goggles: {m}");
+            out!("goggles: {m}");
         }
         let ready = session.ready();
         {
@@ -205,7 +205,7 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
 
         if nv12.is_none() && !warned_no_picture && start.elapsed() > Duration::from_secs(2) {
             let msg = format!("no picture yet from the {what}: is it minimized? Restore it, then it shows up by itself");
-            println!("{msg}");
+            out!("{msg}");
             ctrl.status.lock().unwrap().error = Some(msg);
             warned_no_picture = true;
         }
@@ -274,7 +274,7 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
                     st.error = None;
                 }
             }
-            println!("{}", stats.line(secs, session.failed()));
+            out!("{}", stats.line(secs, session.failed()));
             stats = Stats::default();
             last_stat = now;
         }

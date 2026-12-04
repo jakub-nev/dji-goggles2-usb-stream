@@ -4,6 +4,15 @@
 //! Usage: goggles-stream                       the app window
 //! Usage: goggles-stream [--window TITLE | --monitor N] [--fps 100] [--kbps 25000] [--seconds S] [--trace FILE]
 //!        goggles-stream --handshake [--seconds S]   only the goggles session: prints its status lines
+/// println! that never panics: a window program's output can be a pipe its caller already closed
+/// (PowerShell doesn't wait for window programs), and printing must not take the stream down.
+macro_rules! out {
+    ($($t:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), $($t)*);
+    }};
+}
+
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
@@ -40,7 +49,10 @@ fn number<T: std::str::FromStr>(args: &[String], name: &str) -> Option<T> {
 }
 
 fn fail(msg: &str) -> ! {
-    eprintln!("goggles-stream: {msg}");
+    {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "goggles-stream: {msg}");
+    }
     std::process::exit(1);
 }
 
@@ -54,9 +66,13 @@ fn main() {
             }
             return;
         }
-        // a window-subsystem program has no console: borrow the terminal's for the command-line modes
+        // a window-subsystem program has no console: borrow the terminal's for the command-line modes, but
+        // only when output isn't already going somewhere (a pipe or file): attaching then broke the pipe
+        use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
         unsafe {
-            let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS);
+            if GetStdHandle(STD_OUTPUT_HANDLE).is_ok_and(|h| h.is_invalid() || h.0.is_null()) {
+                let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+            }
         }
     }
     let seconds = number::<f64>(&args, "--seconds");
@@ -65,7 +81,7 @@ fn main() {
     }
     #[cfg(windows)]
     if args.first().is_some_and(|a| a == "--driver-state") {
-        return println!("{:?}", driver::detect());
+        return out!("{:?}", driver::detect());
     }
     // the elevated half of the app's "Set up" button: report a failure in the given file
     #[cfg(windows)]
@@ -130,7 +146,7 @@ fn handshake(seconds: f64) {
     while Instant::now() < end {
         session.poll(Instant::now());
         for m in session.take_messages() {
-            println!("goggles: {m}");
+            out!("goggles: {m}");
         }
         std::thread::sleep(Duration::from_millis(10));
     }

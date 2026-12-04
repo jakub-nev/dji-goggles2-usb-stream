@@ -15,6 +15,8 @@ Closing the window keeps the app streaming in the tray; quit it from the tray ic
 
 Requirements: Windows 10 2004 or newer, 64-bit, and an NVIDIA GPU with driver 531.61 or newer.
 
+The same program has command-line modes for developers, listed at the top of `crates/goggles-stream/src/main.rs`. Run them from cmd or Git Bash: PowerShell doesn't wait for window programs, so their output is lost there.
+
 Building: `cargo build --release -p goggles-stream`, then `ISCC /DAppVersion=0.2.0 installer\goggles2stream.iss` (Inno Setup 6) for the installer.
 
 ## Linux (Python reference)
