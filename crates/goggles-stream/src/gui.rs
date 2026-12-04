@@ -157,10 +157,10 @@ impl App {
     /// unless stopped or nothing is chosen.
     fn start(&mut self) {
         let choice = if self.stopped { None } else { self.settings.choice.clone() };
-        let (fps, kbps) = (self.settings.fps, self.settings.kbps_to_use());
+        let (fps, kbps, fill) = (self.settings.fps, self.settings.kbps_to_use(), self.settings.fill);
         match &self.engine {
-            Some(e) => e.update(choice, fps, kbps),
-            None => self.engine = Some(Engine::start(choice, fps, kbps)),
+            Some(e) => e.update(choice, fps, kbps, fill),
+            None => self.engine = Some(Engine::start(choice, fps, kbps, fill)),
         }
     }
 
@@ -291,12 +291,19 @@ impl eframe::App for App {
                 if q.changed() {
                     self.settings.kbps = mbit * 1000; // only the pilot's own change is saved
                 }
+                // Fill cuts the source's edges, where simulators put readouts: Fit stays the default
+                let fill_before = self.settings.fill;
+                ui.horizontal(|ui| {
+                    ui.label("Picture:");
+                    ui.radio_value(&mut self.settings.fill, false, "Fit (black bars)");
+                    ui.radio_value(&mut self.settings.fill, true, "Fill (edges cut off)");
+                });
                 let encoder = self.engine.as_ref().map(|e| e.status().encoder).unwrap_or_default();
                 if !encoder.is_empty() {
                     ui.label(format!("Encoder: {encoder}"));
                 }
                 let done = |r: &egui::Response| r.drag_stopped() || (r.changed() && !r.dragged());
-                if done(&fps) || done(&q) {
+                if done(&fps) || done(&q) || self.settings.fill != fill_before {
                     self.save();
                     self.start();
                 }
@@ -332,7 +339,7 @@ impl eframe::App for App {
         }
         // room for the lines (a long one wraps), plus the list or Advanced while open. Fixed sizes: measuring
         // the panel's content fed back into the window size and grew it off the screen
-        let height = 190.0 + if self.picker.is_some() { 230.0 } else { 0.0 } + if self.advanced { 92.0 } else { 0.0 };
+        let height = 190.0 + if self.picker.is_some() { 230.0 } else { 0.0 } + if self.advanced { 118.0 } else { 0.0 };
         if (self.height - height).abs() > 1.0 {
             self.height = height;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(480.0, height)));

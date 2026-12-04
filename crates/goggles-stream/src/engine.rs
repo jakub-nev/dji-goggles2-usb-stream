@@ -16,6 +16,7 @@ struct Params {
     choice: Option<Choice>,
     fps: u32,
     kbps: u32,
+    fill: bool,
 }
 
 pub struct Engine {
@@ -25,13 +26,13 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn start(choice: Option<Choice>, fps: u32, kbps: u32) -> Engine {
-        Engine::start_with(Box::new(usb::open_goggles), choice, fps, kbps)
+    pub fn start(choice: Option<Choice>, fps: u32, kbps: u32, fill: bool) -> Engine {
+        Engine::start_with(Box::new(usb::open_goggles), choice, fps, kbps, fill)
     }
 
-    pub(crate) fn start_with(open: Opener, choice: Option<Choice>, fps: u32, kbps: u32) -> Engine {
+    pub(crate) fn start_with(open: Opener, choice: Option<Choice>, fps: u32, kbps: u32, fill: bool) -> Engine {
         let ctrl = Control::default();
-        let params = Arc::new(Mutex::new(Params { choice, fps, kbps }));
+        let params = Arc::new(Mutex::new(Params { choice, fps, kbps, fill }));
         let (c, p) = (ctrl.clone(), params.clone());
         let thread = std::thread::spawn(move || {
             crate::d3d::init_process();
@@ -40,8 +41,8 @@ impl Engine {
             let mut session = Session::new(open);
             while !c.stop.load(Ordering::SeqCst) {
                 c.restart.store(false, Ordering::SeqCst);
-                let Params { choice, fps, kbps } = p.lock().unwrap().clone();
-                let o = Options { window: None, monitor: 0, fps, kbps, seconds: None, trace: None, encoder: Default::default() };
+                let Params { choice, fps, kbps, fill } = p.lock().unwrap().clone();
+                let o = Options { window: None, monitor: 0, fps, kbps, seconds: None, trace: None, encoder: Default::default(), fill };
                 // without a choice the engine only watches the goggles, for the app's top line
                 let found = choice.as_ref().and_then(|ch| sources::resolve(ch, &sources::list()).map(|e| (e.source, e.label.clone())));
                 match found {
@@ -71,8 +72,8 @@ impl Engine {
     }
 
     /// New choice or settings, keeping the goggles' session: the current run ends and the next one starts at once.
-    pub fn update(&self, choice: Option<Choice>, fps: u32, kbps: u32) {
-        *self.params.lock().unwrap() = Params { choice, fps, kbps };
+    pub fn update(&self, choice: Option<Choice>, fps: u32, kbps: u32, fill: bool) {
+        *self.params.lock().unwrap() = Params { choice, fps, kbps, fill };
         self.ctrl.restart.store(true, Ordering::SeqCst);
     }
 
@@ -116,7 +117,7 @@ mod tests {
     fn engine_restarts_without_leaking() {
         // GeForce NVENC refuses past a set number of open sessions (12 here, driver 610.88): a leak fails
         for cycle in 0..20 {
-            let e = Engine::start_with(no_goggles(), Some(Choice::Monitor(0)), 100, 25_000);
+            let e = Engine::start_with(no_goggles(), Some(Choice::Monitor(0)), 100, 25_000, false);
             let end = Instant::now() + Duration::from_secs(3);
             while !started(&e) && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(20));
@@ -130,7 +131,7 @@ mod tests {
     #[test]
     fn goggles_are_watched_before_anything_is_chosen() {
         // the app's top line comes from the engine's session: it must run without a choice too
-        let e = Engine::start_with(no_goggles(), None, 100, 25_000);
+        let e = Engine::start_with(no_goggles(), None, 100, 25_000, false);
         let end = Instant::now() + Duration::from_secs(3);
         while e.status().goggles.is_empty() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
@@ -150,15 +151,15 @@ mod tests {
         let e = Engine::start_with(Box::new(move || {
             n.fetch_add(1, Ordering::SeqCst);
             Ok(None)
-        }), None, 100, 25_000);
+        }), None, 100, 25_000, false);
         let end = Instant::now() + Duration::from_secs(2);
         while opens.load(Ordering::SeqCst) == 0 && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(opens.load(Ordering::SeqCst), 1);
-        e.update(Some(Choice::Monitor(0)), 60, 20_000);
-        e.update(None, 100, 25_000);
-        e.update(Some(Choice::Monitor(0)), 100, 25_000);
+        e.update(Some(Choice::Monitor(0)), 60, 20_000, true);
+        e.update(None, 100, 25_000, false);
+        e.update(Some(Choice::Monitor(0)), 100, 25_000, false);
         std::thread::sleep(Duration::from_millis(300)); // a new session would open at once; retries wait 1 s
         assert_eq!(opens.load(Ordering::SeqCst), 1, "the session was recreated");
         e.stop();
@@ -166,7 +167,7 @@ mod tests {
 
     #[test]
     fn stop_is_prompt() {
-        let e = Engine::start_with(no_goggles(), Some(Choice::Monitor(0)), 100, 25_000);
+        let e = Engine::start_with(no_goggles(), Some(Choice::Monitor(0)), 100, 25_000, false);
         let end = Instant::now() + Duration::from_secs(3);
         while !started(&e) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));

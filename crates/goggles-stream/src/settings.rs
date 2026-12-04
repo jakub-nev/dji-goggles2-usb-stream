@@ -9,16 +9,18 @@ pub struct Settings {
     pub choice: Option<Choice>,
     pub fps: u32,
     pub kbps: u32,
+    /// Fill the goggles' screen, cutting the edges, instead of fitting with black bars (`picture=fill|fit`).
+    pub fill: bool,
     other: Vec<(String, String)>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { choice: None, fps: 100, kbps: 25_000, other: Vec::new() }
+        Settings { choice: None, fps: 100, kbps: 25_000, fill: false, other: Vec::new() }
     }
 }
 
-const KNOWN: [&str; 6] = ["source", "monitor", "exe", "title", "fps", "kbps"];
+const KNOWN: [&str; 7] = ["source", "monitor", "exe", "title", "fps", "kbps", "picture"];
 
 pub fn path() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -49,6 +51,7 @@ impl Settings {
             choice,
             fps,
             kbps,
+            fill: get("picture") == Some("fill"),
             other: pairs.into_iter().filter(|(k, _)| !KNOWN.contains(&k.as_str())).collect(),
         }
     }
@@ -67,7 +70,7 @@ impl Settings {
             Some(Choice::Window { exe, title }) => text += &format!("source=window\nexe={exe}\ntitle={}\n", title.replace('\n', " ")),
             None => {}
         }
-        text += &format!("fps={}\nkbps={}\n", self.fps, self.kbps);
+        text += &format!("fps={}\nkbps={}\npicture={}\n", self.fps, self.kbps, if self.fill { "fill" } else { "fit" });
         for (k, v) in &self.other {
             text += &format!("{k}={v}\n");
         }
@@ -97,6 +100,18 @@ mod tests {
         let m = Settings { choice: Some(Choice::Monitor(1)), ..Settings::default() };
         m.save(&p).unwrap();
         assert_eq!(Settings::load(&p), m);
+    }
+
+    #[test]
+    fn fill_is_remembered_and_fit_is_the_default() {
+        let p = temp("picture");
+        assert!(!Settings::default().fill, "Fit by default: Fill cuts edges, where simulators put readouts");
+        let s = Settings { fill: true, ..Settings::default() };
+        s.save(&p).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains("picture=fill"));
+        assert_eq!(Settings::load(&p), s);
+        std::fs::write(&p, "picture=stretch\n").unwrap();
+        assert!(!Settings::load(&p).fill, "an unknown value is Fit");
     }
 
     #[test]

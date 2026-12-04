@@ -586,3 +586,12 @@ Spec `docs/superpowers/specs/2026-12-04-other-graphics-cards-design.md`, plan `d
   - `IMFActivate::ShutdownObject` runs on every exit.
   - `mfplat.dll` is delay-loaded, because Windows N without the Media Feature Pack couldn't start the app at all.
   - **Found while checking imports:** every build since part 1 imported `VCRUNTIME140.dll` (the Visual C++ runtime, not part of Windows). On a PC without that redistributable, the app couldn't start. The C runtime is now linked in (`+crt-static`, `.cargo/config.toml`). `dumpbin /imports`: no VCRUNTIME, no api-ms-win-crt, mfplat only in the delay-load section.
+
+## 2026-12-04 Fit or Fill
+
+Spec `docs/superpowers/specs/2026-12-04-fit-fill-design.md`, branch `fit-fill`.
+
+- **What it does:** Advanced has a Picture choice: Fit (default, black bars) or Fill (the centred 16:9 part of the source, scaled to the whole screen). It's saved as `picture=fit|fill`. Fill is the video processor's source rectangle (`fill_rect`), so it costs no extra GPU work.
+- **Goggles, square Notepad window (900×900):** Fit showed the whole square with bars at the sides; Fill covered the screen, with the top and bottom cut off. Both 19 s, 0 dropped. Owner: "yes".
+- **Live switching in the app** (Change to the Notepad window, then toggling Fit and Fill): owner "looks ok". The owner then streamed Whole screen 1 (3440×1440, ultrawide) in Fill.
+- **Back-to-back sessions:** a CLI run started the moment the previous one ended was refused, with "simulator mode refused, status d6", until a replug. It's the same refusal as after part 2's settings change. The app never does this, since it keeps one session for its life. For tests: replug, or don't start a new process right after one ends.

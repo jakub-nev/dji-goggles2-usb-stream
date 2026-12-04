@@ -9,7 +9,7 @@ Stream your Windows or Linux desktop, or one app window such as an FPV simulator
 3. If the app says **USB driver needed**, click **Set up** and answer **Yes** in the Windows prompt. This happens once, on PCs without DJI Assistant.
 4. Click **Change** and pick your simulator's window or a whole screen. The app remembers it and starts streaming by itself when the goggles and the window are there.
 
-Closing the window stops streaming; minimize it to keep streaming while you fly. **Advanced** sets the frame rate (100 by default, the goggles' panel rate) and quality (25 Mbit/s; it stops at the highest value whose frames still fit the goggles, about 35 Mbit/s at 100 fps).
+Closing the window stops streaming; minimize it to keep streaming while you fly. **Advanced** sets the frame rate (100 by default, the goggles' panel rate) and quality (25 Mbit/s; it stops at the highest value whose frames still fit the goggles, about 35 Mbit/s at 100 fps). It also sets the picture: **Fit** shows the whole source with black bars when its shape isn't 16:9 (an ultrawide monitor, a 4:3 window); **Fill** covers the goggles' screen and cuts off the edges, where some simulators put their readouts.
 
 Requirements:
 
