@@ -45,6 +45,13 @@ pub fn setup_allowed(state: &DriverState) -> bool {
     matches!(state, DriverState::NoDriver | DriverState::WinUsbNoGuid)
 }
 
+/// %SystemRoot%\System32\pnputil.exe: the setup runs as administrator from a user-writable install
+/// folder, where a program found by name could be planted.
+pub fn pnputil() -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+    root.join("System32").join("pnputil.exe")
+}
+
 pub fn elevation_error(code: u32) -> String {
     if code == 1223 {
         "the setup needs admin rights: click Set up again and choose Yes".into()
@@ -127,7 +134,11 @@ fn bind_winusb(i: &mut Interface) -> Result<(), String> {
         params.FlagsEx |= DI_FLAGSEX_ALLOWEXCLUDEDDRVS;
         let inf: Vec<u16> = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into())
             .join(r"INF\winusb.inf").as_os_str().encode_wide().collect();
+        if inf.len() >= params.DriverPath.len() {
+            return Err("WinUSB setup: the Windows folder's path is too long".into());
+        }
         params.DriverPath[..inf.len()].copy_from_slice(&inf);
+        params.DriverPath[inf.len()] = 0;
         SetupDiSetDeviceInstallParamsW(i.set, Some(&i.data), &params).map_err(|e| fail("setting install parameters", e))?;
         SetupDiBuildDriverInfoList(i.set, Some(&mut i.data), SPDIT_CLASSDRIVER).map_err(|e| fail("listing drivers", e))?;
         for n in 0.. {
@@ -143,7 +154,9 @@ fn bind_winusb(i: &mut Interface) -> Result<(), String> {
             if SetupDiGetDriverInfoDetailW(i.set, Some(&i.data), &drv, Some(detail), (room.len() * 8) as u32, Some(&mut needed)).is_err() {
                 continue;
             }
-            let hw = std::slice::from_raw_parts((*detail).HardwareID.as_ptr(), 128);
+            // read from the buffer itself: HardwareID is declared as one element but runs on
+            let at = std::mem::offset_of!(SP_DRVINFO_DETAIL_DATA_W, HardwareID);
+            let hw = std::slice::from_raw_parts((room.as_ptr() as *const u8).add(at) as *const u16, 128);
             let hw = String::from_utf16_lossy(&hw[..hw.iter().position(|&c| c == 0).unwrap_or(hw.len())]);
             if !hw.eq_ignore_ascii_case(WINUSB_NODE) {
                 continue;
@@ -180,8 +193,19 @@ pub fn setup() -> Result<(), String> {
         return Err(format!("can't write the goggles' interface GUID (error {})", set.0));
     }
     // WinUSB reads the GUID when it starts: restart just this interface
-    let out = std::process::Command::new("pnputil").args(["/restart-device", &i.id]).output().map_err(|e| e.to_string())?;
-    if out.status.success() { Ok(()) } else { Err(format!("restarting the goggles' interface failed: {}", String::from_utf8_lossy(&out.stdout).trim())) }
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new(pnputil())
+        .args(["/restart-device", &i.id])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let why = String::from_utf8_lossy(&out.stdout);
+        Err(format!("the driver is set up, but restarting the goggles' interface failed ({}): unplug them and plug them back in", why.trim()))
+    }
 }
 
 /// Runs `setup()` in a copy of this program as administrator (one Windows prompt) and waits for it.
@@ -242,6 +266,14 @@ mod tests {
         assert!(!setup_allowed(&DriverState::WinUsb));
         assert!(setup_allowed(&DriverState::NoDriver));
         assert!(setup_allowed(&DriverState::WinUsbNoGuid));
+    }
+
+    #[test]
+    fn pnputil_is_the_system_one() {
+        // the setup runs as administrator from a user-writable install folder: never find pnputil by name
+        let p = pnputil();
+        assert!(p.is_absolute(), "{}", p.display());
+        assert!(p.ends_with(r"System32\pnputil.exe"), "{}", p.display());
     }
 
     #[test]

@@ -50,9 +50,12 @@ pub fn lines(status: &Status, driver: &DriverState, choice: Option<&Choice>, run
             line(Dot::Yellow, "Goggles 2 connected · open More > DJI Virtual Flight", None)
         }
         _ if status.goggles.starts_with("can't open") => line(Dot::Red, format!("Goggles 2: {}", status.goggles), None),
+        // seen once (status d6) after a reconnect; only a replug cleared it
+        _ if status.goggles.starts_with("simulator mode refused") => {
+            line(Dot::Red, "Goggles 2 refused the stream: unplug them and plug them back in", None)
+        }
         _ if status.goggles.starts_with("connected")
             || status.goggles.starts_with("identity")
-            || status.goggles.starts_with("simulator mode refused")
             || status.goggles == "heartbeat lost" =>
         {
             line(Dot::Yellow, "Goggles 2 connected · waiting for Virtual Flight", None)
@@ -140,6 +143,14 @@ mod tests {
         for d in [DriverState::NoDriver, DriverState::WinUsbNoGuid] {
             assert_eq!(lines(&s, &d, None, true)[0], line(Dot::Red, "USB driver needed for the goggles", Some(Button::SetUpDriver)));
         }
+    }
+
+    #[test]
+    fn lines_when_the_goggles_refuse() {
+        // the only refusal seen (status d6) cleared only with a replug: say so, don't say "waiting"
+        let s = Status { goggles: "simulator mode refused, status d6".into(), ..Status::default() };
+        let l = lines(&s, &DriverState::WinUsb, None, true);
+        assert_eq!(l[0], line(Dot::Red, "Goggles 2 refused the stream: unplug them and plug them back in", None));
     }
 
     #[test]

@@ -102,6 +102,11 @@ impl Drop for Engine {
 mod tests {
     use super::*;
 
+    /// Tests never open the real goggles: quick sessions in a row are what made them refuse one (status d6).
+    fn no_goggles() -> goggles::session::Opener {
+        Box::new(|| Ok(None))
+    }
+
     fn started(e: &Engine) -> bool {
         let s = e.status();
         s.source.is_some() || s.error.is_some()
@@ -111,7 +116,7 @@ mod tests {
     fn engine_restarts_without_leaking() {
         // GeForce NVENC refuses past a set number of open sessions (12 here, driver 610.88): a leak fails
         for cycle in 0..20 {
-            let e = Engine::start(Some(Choice::Monitor(0)), 100, 25_000);
+            let e = Engine::start_with(no_goggles(), Some(Choice::Monitor(0)), 100, 25_000);
             let end = Instant::now() + Duration::from_secs(3);
             while !started(&e) && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(20));
@@ -125,7 +130,7 @@ mod tests {
     #[test]
     fn goggles_are_watched_before_anything_is_chosen() {
         // the app's top line comes from the engine's session: it must run without a choice too
-        let e = Engine::start(None, 100, 25_000);
+        let e = Engine::start_with(no_goggles(), None, 100, 25_000);
         let end = Instant::now() + Duration::from_secs(3);
         while e.status().goggles.is_empty() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
@@ -161,7 +166,7 @@ mod tests {
 
     #[test]
     fn stop_is_prompt() {
-        let e = Engine::start(Some(Choice::Monitor(0)), 100, 25_000);
+        let e = Engine::start_with(no_goggles(), Some(Choice::Monitor(0)), 100, 25_000);
         let end = Instant::now() + Duration::from_secs(3);
         while !started(&e) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));

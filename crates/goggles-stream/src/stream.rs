@@ -61,6 +61,16 @@ fn next_slot(prev: Instant, now: Instant, period: Duration) -> Instant {
     if now.saturating_duration_since(slot) < period { slot } else { now }
 }
 
+/// What to say while a source has sent no picture yet. Monitors are labelled "Whole screen …" (app) or
+/// "monitor …" (command line); anything else is a window, which sends nothing while minimized.
+fn no_picture_hint(what: &str) -> String {
+    if what.starts_with("Whole screen") || what.starts_with("monitor ") {
+        format!("no picture yet from {what}")
+    } else {
+        format!("no picture yet from {what}: is it minimized? Restore it, then it shows up by itself")
+    }
+}
+
 /// Whether to force another IDR. The goggles ignore the first one, sent right as the session comes up
 /// (seen 2026-12-04: the picture appeared only at the next IDR), so it is repeated 0.5 s and 1.5 s later;
 /// after that one every 15 s of clock time. NVENC's own GOP counted frames: on a still screen, which
@@ -191,6 +201,9 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
                 nv12 = Some(converter.convert(f.texture, f.width, f.height)?.clone());
                 (arrived_at, shown_at) = (f.arrived_100ns, f.time_100ns);
                 new = true;
+                if warned_no_picture {
+                    ctrl.status.lock().unwrap().error = None; // the hint is answered: a picture came
+                }
                 break;
             }
             match repeat_at.checked_duration_since(Instant::now()) {
@@ -229,7 +242,7 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
         }
 
         if nv12.is_none() && !warned_no_picture && start.elapsed() > Duration::from_secs(2) {
-            let msg = format!("no picture yet from the {what}: is it minimized? Restore it, then it shows up by itself");
+            let msg = no_picture_hint(&what);
             out!("{msg}");
             ctrl.status.lock().unwrap().error = Some(msg);
             warned_no_picture = true;
@@ -333,6 +346,13 @@ mod tests {
         assert!(idr_due(s(1.6), s(1.0)), "and at 1.5 s");
         assert!(!idr_due(s(10.0), s(8.4)));
         assert!(idr_due(s(20.0), s(15.0)), "then every 15 s of clock time, however few frames a still screen makes");
+    }
+
+    #[test]
+    fn no_picture_hint_fits_the_source() {
+        assert!(no_picture_hint("window \"Liftoff\"").contains("is it minimized?"));
+        let screen = no_picture_hint("Whole screen 1 (1920×1080)");
+        assert!(!screen.contains("minimized"), "{screen}");
     }
 
     #[test]
