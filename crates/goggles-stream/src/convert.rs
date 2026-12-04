@@ -30,6 +30,7 @@ struct Processor {
 pub struct Converter {
     video: ID3D11VideoDevice,
     ctx: ID3D11VideoContext1,
+    immediate: ID3D11DeviceContext,
     out: ID3D11Texture2D,
     proc: Option<Processor>,
 }
@@ -50,9 +51,11 @@ impl Converter {
             };
             let mut out = None;
             unsafe { device.CreateTexture2D(&desc, None, Some(&mut out))? };
+            let immediate = unsafe { device.GetImmediateContext()? };
             Ok(Converter {
                 video: device.cast()?,
-                ctx: unsafe { device.GetImmediateContext()? }.cast()?,
+                ctx: immediate.cast()?,
+                immediate,
                 out: out.unwrap(),
                 proc: None,
             })
@@ -130,6 +133,8 @@ impl Converter {
             self.ctx.VideoProcessorBlt(&p.vp, &p.out_view, 0, std::slice::from_ref(&stream))
         };
         drop(ManuallyDrop::into_inner(stream.pInputSurface)); // the view clone's reference
+        // submit the copy and conversion now: left queued, NVENC waited ~6 ms for the driver to flush them
+        unsafe { self.immediate.Flush() };
         result
     }
 }

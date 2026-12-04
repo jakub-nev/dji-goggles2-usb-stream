@@ -4,6 +4,8 @@
 //! Each new frame is copied on the GPU into the capture's own texture, so the pool's buffer goes back
 //! at once and the last picture stays available for repeats.
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::time::Duration;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
@@ -57,6 +59,7 @@ pub struct Capture {
     pool_size: SizeInt32,
     closed: Arc<AtomicBool>,
     arrived: Arc<AtomicI64>,
+    wake: Receiver<()>, // one token per burst of arrivals since the last wait
     own: Option<ID3D11Texture2D>,
 }
 
@@ -87,8 +90,10 @@ impl Capture {
         // only a timestamp: the frames themselves are polled from the sender thread
         let arrived = Arc::new(AtomicI64::new(0));
         let stamp = arrived.clone();
+        let (wake_tx, wake) = sync_channel(1);
         pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
             stamp.store(qpc_100ns(), Ordering::SeqCst);
+            let _ = wake_tx.try_send(()); // full: a wake is already pending
             Ok(())
         }))?;
         let session = pool.CreateCaptureSession(&item)?;
@@ -107,8 +112,14 @@ impl Capture {
             pool_size,
             closed,
             arrived,
+            wake,
             own: None,
         })
+    }
+
+    /// Waits up to `timeout` for a frame to arrive; true if one did (or had already, unclaimed).
+    pub fn wait_frame(&self, timeout: Duration) -> bool {
+        self.wake.recv_timeout(timeout).is_ok()
     }
 
     /// The newest frame since the last call; Ok(None) if nothing new (a still or minimized window).
@@ -272,6 +283,20 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         };
         assert!(before <= arrived && arrived <= qpc_100ns(), "{before} <= {arrived} <= now");
+    }
+
+    #[test]
+    fn wait_frame_wakes_on_arrival_and_times_out_when_still() {
+        d3d::init_process();
+        let device = d3d::create_device().unwrap();
+        let mut cap = Capture::start(&device, Source::Monitor(monitor(0).unwrap())).unwrap();
+        assert!(cap.wait_frame(Duration::from_secs(2)), "the first frame wakes the wait");
+        assert!(cap.latest().unwrap().is_some());
+        // a still desktop: a short wait times out (a frame may still slip in; then it must be one)
+        let t = Instant::now();
+        if !cap.wait_frame(Duration::from_millis(30)) {
+            assert!(t.elapsed() >= Duration::from_millis(25), "timed out early: {:?}", t.elapsed());
+        }
     }
 
     unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
