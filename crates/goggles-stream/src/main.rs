@@ -2,7 +2,7 @@
 //! goggles-stream: a Windows window or monitor in DJI Goggles 2 (Virtual Flight) over a USB-A to USB-C cable.
 //!
 //! Usage: goggles-stream                       the app window
-//! Usage: goggles-stream [--window TITLE | --monitor N] [--fps 100] [--kbps 25000] [--seconds S] [--trace FILE]
+//! Usage: goggles-stream [--window TITLE | --monitor N] [--fps 100] [--kbps 25000] [--seconds S] [--trace FILE] [--encoder auto|nvenc|mf]
 //!        goggles-stream --handshake [--seconds S]   only the goggles session: prints its status lines
 /// println! that never panics: a window program's output can be a pipe its caller already closed
 /// (PowerShell doesn't wait for window programs), and printing must not take the stream down.
