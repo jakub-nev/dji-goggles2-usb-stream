@@ -279,6 +279,7 @@ impl Session {
         self.failed
     }
 
+    /// Stops the reader thread and lets go of the goggles; also done on drop.
     pub fn close(&mut self) {
         if let Some(mut l) = self.link.take() {
             l.stop.store(true, Ordering::SeqCst);
@@ -287,5 +288,11 @@ impl Session {
             }
         }
         self.ready = false;
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.close();
     }
 }

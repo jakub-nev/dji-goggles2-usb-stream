@@ -5,10 +5,12 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::core::Interface;
 
-/// Physical pixels everywhere (per-monitor DPI awareness) and WinRT for Graphics.Capture.
+/// Physical pixels everywhere (per-monitor DPI awareness), WinRT for Graphics.Capture, and a 1 ms
+/// timer: waits with a timeout otherwise end on Windows' 15.6 ms tick (repeats came every ~31 ms).
 /// Safe to call more than once: later calls fail harmlessly.
 pub fn init_process() {
     unsafe {
+        windows::Win32::Media::timeBeginPeriod(1);
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
     }

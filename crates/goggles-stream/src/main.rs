@@ -37,21 +37,43 @@ fn main() {
         return handshake(seconds.unwrap_or(10.0));
     }
     #[cfg(windows)]
-    {
-        let o = stream::Options {
-            window: flag(&args, "--window").map(String::from),
-            monitor: number(&args, "--monitor").unwrap_or(0),
-            fps: number(&args, "--fps").unwrap_or(100),
-            kbps: number(&args, "--kbps").unwrap_or(25_000),
-            seconds,
-            trace: flag(&args, "--trace").map(String::from),
-        };
-        if let Err(e) = stream::run(o) {
-            fail(&e);
-        }
+    if let Err(e) = options(&args).and_then(stream::run) {
+        fail(&e);
     }
     #[cfg(not(windows))]
     fail("streaming is Windows only until part 3; --handshake works here");
+}
+
+/// The streaming options; a typo or an impossible value is an error, never a silent default
+/// (a mistyped --window would otherwise stream the whole desktop).
+#[cfg(windows)]
+fn options(args: &[String]) -> Result<stream::Options, String> {
+    const KNOWN: [&str; 6] = ["--window", "--monitor", "--fps", "--kbps", "--seconds", "--trace"];
+    for pair in args.chunks(2) {
+        if !KNOWN.contains(&pair[0].as_str()) {
+            return Err(format!("unknown option {:?} (options: {})", pair[0], KNOWN.join(" ")));
+        }
+        if pair.len() < 2 {
+            return Err(format!("{} needs a value", pair[0]));
+        }
+    }
+    fn value<T: std::str::FromStr>(args: &[String], name: &str, ok: impl Fn(&T) -> bool, range: &str) -> Result<Option<T>, String> {
+        match flag(args, name) {
+            None => Ok(None),
+            Some(v) => match v.parse() {
+                Ok(n) if ok(&n) => Ok(Some(n)),
+                _ => Err(format!("{name} takes {range}, not {v:?}")),
+            },
+        }
+    }
+    Ok(stream::Options {
+        window: flag(args, "--window").map(String::from),
+        monitor: value(args, "--monitor", |_: &usize| true, "a monitor number")?.unwrap_or(0),
+        fps: value(args, "--fps", |n: &u32| (1..=240).contains(n), "1 to 240")?.unwrap_or(100),
+        kbps: value(args, "--kbps", |n: &u32| (500..=100_000).contains(n), "500 to 100000")?.unwrap_or(25_000),
+        seconds: value(args, "--seconds", |n: &f64| *n > 0.0, "a positive number")?,
+        trace: flag(args, "--trace").map(String::from),
+    })
 }
 
 fn handshake(seconds: f64) {
@@ -65,4 +87,24 @@ fn handshake(seconds: f64) {
         std::thread::sleep(Duration::from_millis(10));
     }
     session.close();
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn options_reject_typos_and_impossible_values() {
+        let o = options(&args(&["--window", "Brave", "--fps", "60"])).unwrap();
+        assert_eq!((o.window.as_deref(), o.fps, o.kbps), (Some("Brave"), 60, 25_000));
+        // a typo must not quietly stream the whole desktop instead of one window
+        assert!(options(&args(&["--windw", "Brave"])).unwrap_err().contains("--windw"));
+        assert!(options(&args(&["--fps", "0"])).is_err());
+        assert!(options(&args(&["--kbps", "5000000"])).is_err());
+        assert!(options(&args(&["--window"])).is_err(), "a flag without its value");
+    }
 }
