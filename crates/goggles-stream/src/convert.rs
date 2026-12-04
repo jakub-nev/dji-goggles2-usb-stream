@@ -17,6 +17,15 @@ pub fn fit_rect(sw: u32, sh: u32, dw: u32, dh: u32) -> (u32, u32, u32, u32) {
     ((((dw - w) / 2) & !1) as u32, (((dh - h) / 2) & !1) as u32, w as u32, h as u32)
 }
 
+/// The centred part of (sw x sh) with the shape of (dw x dh): (x, y, w, h), even as in fit_rect. Fill
+/// scales it to the whole output; the rest of the source is cut off.
+pub fn fill_rect(sw: u32, sh: u32, dw: u32, dh: u32) -> (u32, u32, u32, u32) {
+    let (sw, sh, dw, dh) = (sw as u64, sh as u64, dw as u64, dh as u64);
+    let (w, h) = if sw * dh >= dw * sh { (sh * dw / dh, sh) } else { (sw, sw * dh / dw) };
+    let (w, h) = (w & !1, h & !1);
+    ((((sw - w) / 2) & !1) as u32, (((sh - h) / 2) & !1) as u32, w as u32, h as u32)
+}
+
 /// The processor for one source texture size, with its output view.
 struct Processor {
     size: (u32, u32),
@@ -33,6 +42,8 @@ pub struct Converter {
     immediate: ID3D11DeviceContext,
     out: ID3D11Texture2D,
     proc: Option<Processor>,
+    /// Fill the whole output, cutting the source's edges, instead of fitting it with black bars.
+    pub fill: bool,
 }
 
 impl Converter {
@@ -58,6 +69,7 @@ impl Converter {
                 immediate,
                 out: out.unwrap(),
                 proc: None,
+                fill: false,
             })
         };
         make().map_err(|e| format!("no GPU video processor: {e}"))
@@ -107,6 +119,7 @@ impl Converter {
         if self.proc.as_ref().is_none_or(|p| p.size != size) {
             self.proc = Some(self.processor(size)?);
         }
+        let fill = self.fill;
         let p = self.proc.as_mut().unwrap();
         if p.input.as_ref().is_none_or(|(t, _)| t != src) {
             let view_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
@@ -118,9 +131,12 @@ impl Converter {
             unsafe { self.video.CreateVideoProcessorInputView(src, &p.enumerator, &view_desc, Some(&mut view))? };
             p.input = Some((src.clone(), view.unwrap()));
         }
-        let (x, y, fw, fh) = fit_rect(w, h, OUT_W, OUT_H);
-        let source = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-        let dest = RECT { left: x as i32, top: y as i32, right: (x + fw) as i32, bottom: (y + fh) as i32 };
+        let rect = |(x, y, w, h): (u32, u32, u32, u32)| RECT { left: x as i32, top: y as i32, right: (x + w) as i32, bottom: (y + h) as i32 };
+        let (source, dest) = if fill {
+            (rect(fill_rect(w, h, OUT_W, OUT_H)), rect((0, 0, OUT_W, OUT_H)))
+        } else {
+            (rect((0, 0, w, h)), rect(fit_rect(w, h, OUT_W, OUT_H)))
+        };
         let view = p.input.as_ref().unwrap().1.clone();
         let stream = D3D11_VIDEO_PROCESSOR_STREAM {
             Enable: true.into(),
@@ -151,6 +167,16 @@ mod tests {
         assert_eq!(fit_rect(3440, 1440, 1920, 1080), (0, 138, 1920, 802)); // h 803.7 -> 802, y 139 -> 138
         assert_eq!(fit_rect(1280, 1024, 1920, 1080), (284, 0, 1350, 1080)); // x 285 -> 284
         assert_eq!(fit_rect(1080, 1920, 1920, 1080), (656, 0, 606, 1080)); // w 607.5 -> 606, x 657 -> 656
+    }
+
+    #[test]
+    fn fill_rect_cases() {
+        // the centred part of the source with the goggles' 16:9 shape
+        assert_eq!(fill_rect(1920, 1080, 1920, 1080), (0, 0, 1920, 1080));
+        assert_eq!(fill_rect(2560, 1440, 1920, 1080), (0, 0, 2560, 1440));
+        assert_eq!(fill_rect(3440, 1440, 1920, 1080), (440, 0, 2560, 1440)); // ultrawide: the sides go
+        assert_eq!(fill_rect(1280, 1024, 1920, 1080), (0, 152, 1280, 720)); // 5:4: top and bottom go
+        assert_eq!(fill_rect(1080, 1920, 1920, 1080), (0, 656, 1080, 606)); // h 607.5 -> 606, y 657 -> 656
     }
 
     /// Y at (x, y) of a 1920x1080 NV12 texture, read back through a staging copy.
@@ -185,6 +211,20 @@ mod tests {
         assert!(y(960, 540).abs_diff(63) <= 3, "red in BT.709 limited range: Y {}", y(960, 540));
         assert!(y(960, 60).abs_diff(16) <= 1, "top bar black: Y {}", y(960, 60));
         assert!(y(960, 1060).abs_diff(16) <= 1, "bottom bar black: Y {}", y(960, 1060));
+    }
+
+    #[test]
+    fn red_ultrawide_fills_the_screen() {
+        d3d::init_process();
+        let device = d3d::create_device().unwrap();
+        let mut conv = Converter::new(&device).unwrap();
+        conv.fill = true;
+        let red = cleared_bgra(&device, 3440, 1440, [1.0, 0.0, 0.0, 1.0]);
+        let nv12 = conv.convert(&red, 3440, 1440).unwrap().clone();
+        let y = |x, y| luma_at(&device, &nv12, x, y);
+        for (x, yy) in [(960, 540), (960, 4), (960, 1076), (4, 540), (1916, 540)] {
+            assert!(y(x, yy).abs_diff(63) <= 3, "red at ({x}, {yy}), no bars: Y {}", y(x, yy));
+        }
     }
 
     #[test]
