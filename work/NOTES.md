@@ -513,3 +513,4 @@ Plan: `docs/superpowers/plans/2026-12-03-goggles2-stream-windows-sender.md` (par
   - 25–85 new frames/s (the video's rate), PC delay per minute p50 8.6–11.0 ms, p99 14.9–18.5 ms.
   - Spikes: a few bursts where **NVENC took 28–71 ms** for consecutive frames (57, 84, 254, 356, 393 s); the other stages stayed normal. HYPOTHESIS (unverified): GPU contention with the browser's own video decode and rendering.
 - Comparison with the Python reference: deferred to part 3 (Linux), where that reference runs.
+- 10-minute run, owner afterwards: "i dont think i noticed any significant hitches" (asked about the NVENC bursts above).
