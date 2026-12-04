@@ -22,6 +22,7 @@ use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerforma
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, IsWindowVisible};
 use windows::core::{BOOL, Interface};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Source {
     Window(HWND),
     Monitor(HMONITOR),

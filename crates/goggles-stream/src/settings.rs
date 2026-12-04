@@ -1,0 +1,105 @@
+//! The pilot's choices, in %APPDATA%\Goggles2Stream\settings.txt as key=value lines.
+//! Loading never fails: a missing or damaged file gives the defaults, and keys this version doesn't
+//! know (a newer version's) are kept when saving.
+use crate::sources::Choice;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub choice: Option<Choice>,
+    pub fps: u32,
+    pub kbps: u32,
+    other: Vec<(String, String)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { choice: None, fps: 100, kbps: 25_000, other: Vec::new() }
+    }
+}
+
+const KNOWN: [&str; 6] = ["source", "monitor", "exe", "title", "fps", "kbps"];
+
+pub fn path() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("Goggles2Stream").join("settings.txt")
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Settings {
+        let text = std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let pairs: Vec<(String, String)> = text
+            .lines()
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+            .collect();
+        let get = |key: &str| pairs.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        let d = Settings::default();
+        let choice = match get("source") {
+            Some("monitor") => get("monitor").and_then(|v| v.parse().ok()).map(Choice::Monitor),
+            Some("window") => match (get("exe"), get("title")) {
+                (Some(exe), title) if !exe.is_empty() => Some(Choice::Window { exe: exe.into(), title: title.unwrap_or("").into() }),
+                _ => None,
+            },
+            _ => None,
+        };
+        Settings {
+            choice,
+            fps: get("fps").and_then(|v| v.parse().ok()).filter(|n| (1..=240).contains(n)).unwrap_or(d.fps),
+            kbps: get("kbps").and_then(|v| v.parse().ok()).filter(|n| (500..=100_000).contains(n)).unwrap_or(d.kbps),
+            other: pairs.into_iter().filter(|(k, _)| !KNOWN.contains(&k.as_str())).collect(),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let mut text = String::new();
+        match &self.choice {
+            Some(Choice::Monitor(n)) => text += &format!("source=monitor\nmonitor={n}\n"),
+            Some(Choice::Window { exe, title }) => text += &format!("source=window\nexe={exe}\ntitle={}\n", title.replace('\n', " ")),
+            None => {}
+        }
+        text += &format!("fps={}\nkbps={}\n", self.fps, self.kbps);
+        for (k, v) in &self.other {
+            text += &format!("{k}={v}\n");
+        }
+        let fail = |e: std::io::Error| format!("can't save the settings in {}: {e}", path.display());
+        std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(fail)?;
+        std::fs::write(path, text).map_err(fail)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::Choice;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("goggles2stream-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d.join("settings.txt")
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let p = temp("round");
+        let s = Settings { choice: Some(Choice::Window { exe: "Liftoff.exe".into(), title: "Liftoff".into() }), fps: 60, kbps: 18_000, ..Settings::default() };
+        s.save(&p).unwrap();
+        assert_eq!(Settings::load(&p), s);
+        let m = Settings { choice: Some(Choice::Monitor(1)), ..Settings::default() };
+        m.save(&p).unwrap();
+        assert_eq!(Settings::load(&p), m);
+    }
+
+    #[test]
+    fn settings_survive_garbage() {
+        let p = temp("garbage");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"\xff\xfe\x00junk\nfps=abc\nfps=0\nkbps=99999999\nsource=window\ncolor=blue\n").unwrap();
+        let s = Settings::load(&p);
+        assert_eq!((s.fps, s.kbps), (100, 25_000));
+        assert_eq!(s.choice, None, "a window choice without exe is no choice");
+        s.save(&p).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains("color=blue"), "a newer version's keys survive");
+        assert_eq!(Settings::load(&temp("missing")), Settings::default());
+    }
+}
