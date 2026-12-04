@@ -243,6 +243,19 @@ mod tests {
     }
 
     #[test]
+    fn nvenc_keyframes_fit_on_detailed_content() {
+        // the baseline for mf_keyframes_fit_on_detailed_content: NVENC's one-frame buffer holds keyframes down
+        let device = d3d::create_device().unwrap();
+        let mut conv = Converter::new(&device).unwrap();
+        let mut enc = Encoder::new(&device, EncoderSettings { fps: 100, kbps: 25_000 }).unwrap();
+        for seed in 0..40 {
+            let nv12 = conv.convert(&d3d::blocks_bgra_sized(&device, seed, 16), 1920, 1080).unwrap().clone();
+            let au = app_layout(&enc.encode(&nv12, seed % 10 == 0).unwrap());
+            assert!(au.len() <= goggles::duml::MAX_FRAME, "frame {seed}: {} bytes", au.len());
+        }
+    }
+
+    #[test]
     fn first_frame_is_idr_with_app_settings() {
         let (mut enc, nv12) = setup();
         let au = app_layout(&enc.encode(&nv12, true).unwrap());
