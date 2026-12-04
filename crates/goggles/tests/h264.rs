@@ -39,6 +39,11 @@ fn parses_720p_sps_with_three_refs() {
 
 /// An SPS NAL built bit by bit: POC type 2, no VUI; `crop_bottom` in 2-pixel units.
 fn sps(profile: u8, refs: u32, w_mbs: u32, h_mbs: u32, crop_bottom: u32) -> Vec<u8> {
+    sps_poc(profile, refs, w_mbs, h_mbs, crop_bottom, 2)
+}
+
+/// As sps(), with picture order count type `poc` (0, 1 or 2: all legal in Baseline).
+fn sps_poc(profile: u8, refs: u32, w_mbs: u32, h_mbs: u32, crop_bottom: u32, poc: u32) -> Vec<u8> {
     let mut bits: Vec<u8> = Vec::new();
     let mut ue = |bits: &mut Vec<u8>, v: u32| {
         let x = v + 1;
@@ -46,9 +51,22 @@ fn sps(profile: u8, refs: u32, w_mbs: u32, h_mbs: u32, crop_bottom: u32) -> Vec<
         bits.extend(std::iter::repeat_n(0, n as usize - 1));
         bits.extend((0..n).rev().map(|i| ((x >> i) & 1) as u8));
     };
-    for v in [0, 0, 2, refs] {
-        ue(&mut bits, v); // sps id, log2_max_frame_num - 4, POC type, num_ref_frames
+    for v in [0, 0, poc] {
+        ue(&mut bits, v); // sps id, log2_max_frame_num - 4, POC type
     }
+    match poc {
+        0 => ue(&mut bits, 2), // log2_max_pic_order_cnt_lsb - 4
+        1 => {
+            bits.push(0); // delta_pic_order_always_zero
+            ue(&mut bits, 1); // offset_for_non_ref_pic = -1 (se)
+            ue(&mut bits, 0); // offset_for_top_to_bottom_field = 0 (se)
+            ue(&mut bits, 2); // two offsets in the cycle
+            ue(&mut bits, 1); // offset_for_ref_frame = 1 (se)
+            ue(&mut bits, 3); // offset_for_ref_frame = 2 (se)
+        }
+        _ => {}
+    }
+    ue(&mut bits, refs);
     bits.push(0); // gaps allowed
     ue(&mut bits, w_mbs - 1);
     ue(&mut bits, h_mbs - 1);
@@ -79,6 +97,15 @@ const P: [u8; 4] = [0x41, 0x9a, 0x02, 0x10];
 fn sps_helper_matches_the_parser() {
     let s = parse_sps(&sps(66, 1, 120, 68, 4)).unwrap();
     assert_eq!((s.profile_idc, s.num_ref_frames, s.width, s.height), (66, 1, 1920, 1080));
+}
+
+#[test]
+fn parses_sps_of_every_poc_type() {
+    // POC types 0 and 1 have extra fields before num_ref_frames; an AMD or Intel encoder may use them
+    for poc in [0, 1, 2] {
+        let s = parse_sps(&sps_poc(66, 1, 120, 68, 4, poc)).unwrap();
+        assert_eq!((s.num_ref_frames, s.width, s.height), (1, 1920, 1080), "POC type {poc}");
+    }
 }
 
 #[test]
