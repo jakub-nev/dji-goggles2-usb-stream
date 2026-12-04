@@ -43,10 +43,12 @@ impl Settings {
             },
             _ => None,
         };
+        let fps = get("fps").and_then(|v| v.parse().ok()).filter(|n| (1..=240).contains(n)).unwrap_or(d.fps);
+        let kbps: u32 = get("kbps").and_then(|v| v.parse().ok()).filter(|n| (500..=100_000).contains(n)).unwrap_or(d.kbps);
         Settings {
             choice,
-            fps: get("fps").and_then(|v| v.parse().ok()).filter(|n| (1..=240).contains(n)).unwrap_or(d.fps),
-            kbps: get("kbps").and_then(|v| v.parse().ok()).filter(|n| (500..=100_000).contains(n)).unwrap_or(d.kbps),
+            fps,
+            kbps: kbps.min(goggles::duml::max_kbps(fps)), // more would freeze the picture
             other: pairs.into_iter().filter(|(k, _)| !KNOWN.contains(&k.as_str())).collect(),
         }
     }
@@ -88,6 +90,21 @@ mod tests {
         let m = Settings { choice: Some(Choice::Monitor(1)), ..Settings::default() };
         m.save(&p).unwrap();
         assert_eq!(Settings::load(&p), m);
+    }
+
+    #[test]
+    fn quality_is_held_under_the_frame_cap() {
+        // 25 Mbit/s at 60 fps would make ~52 KB frames: right at the goggles' limit
+        let p = temp("quality");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "fps=60
+kbps=25000
+").unwrap();
+        assert_eq!(Settings::load(&p).kbps, 21_504);
+        std::fs::write(&p, "fps=100
+kbps=50000
+").unwrap();
+        assert_eq!(Settings::load(&p).kbps, 35_840);
     }
 
     #[test]

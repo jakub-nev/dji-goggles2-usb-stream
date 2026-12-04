@@ -15,7 +15,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn start(choice: Choice, fps: u32, kbps: u32) -> Engine {
+    pub fn start(choice: Option<Choice>, fps: u32, kbps: u32) -> Engine {
         let ctrl = Control::default();
         let c = ctrl.clone();
         let thread = std::thread::spawn(move || {
@@ -24,7 +24,8 @@ impl Engine {
             let mut session = Session::new(Box::new(usb::open_goggles));
             let o = Options { window: None, monitor: 0, fps, kbps, seconds: None, trace: None };
             while !c.stop.load(Ordering::SeqCst) {
-                let found = sources::resolve(&choice, &sources::list()).map(|e| (e.source, e.label.clone()));
+                // without a choice the engine only watches the goggles, for the app's top line
+                let found = choice.as_ref().and_then(|c| sources::resolve(c, &sources::list()).map(|e| (e.source, e.label.clone())));
                 match found {
                     Some((source, label)) => {
                         if let Err(e) = stream::run_source(source, label, &o, &c, &mut session) {
@@ -86,7 +87,7 @@ mod tests {
     fn engine_restarts_without_leaking() {
         // GeForce NVENC refuses past a set number of open sessions (12 here, driver 610.88): a leak fails
         for cycle in 0..20 {
-            let e = Engine::start(Choice::Monitor(0), 100, 25_000);
+            let e = Engine::start(Some(Choice::Monitor(0)), 100, 25_000);
             let end = Instant::now() + Duration::from_secs(3);
             while !started(&e) && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(20));
@@ -98,8 +99,20 @@ mod tests {
     }
 
     #[test]
+    fn goggles_are_watched_before_anything_is_chosen() {
+        // the app's top line comes from the engine's session: it must run without a choice too
+        let e = Engine::start(None, 100, 25_000);
+        let end = Instant::now() + Duration::from_secs(3);
+        while e.status().goggles.is_empty() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!e.status().goggles.is_empty(), "no goggles status without a choice");
+        e.stop();
+    }
+
+    #[test]
     fn stop_is_prompt() {
-        let e = Engine::start(Choice::Monitor(0), 100, 25_000);
+        let e = Engine::start(Some(Choice::Monitor(0)), 100, 25_000);
         let end = Instant::now() + Duration::from_secs(3);
         while !started(&e) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));

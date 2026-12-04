@@ -108,11 +108,17 @@ fn options(args: &[String]) -> Result<stream::Options, String> {
             },
         }
     }
+    let fps = value(args, "--fps", |n: &u32| (1..=240).contains(n), "1 to 240")?.unwrap_or(100);
+    let max = goggles::duml::max_kbps(fps);
+    let kbps = value(args, "--kbps", |n: &u32| (500..=100_000).contains(n), "500 to 100000")?.unwrap_or(25_000.min(max));
+    if kbps > max {
+        return Err(format!("--kbps {kbps} makes frames too big for the goggles at {fps} fps (the picture would freeze): at most {max}"));
+    }
     Ok(stream::Options {
         window: flag(args, "--window").map(String::from),
         monitor: value(args, "--monitor", |_: &usize| true, "a monitor number")?.unwrap_or(0),
-        fps: value(args, "--fps", |n: &u32| (1..=240).contains(n), "1 to 240")?.unwrap_or(100),
-        kbps: value(args, "--kbps", |n: &u32| (500..=100_000).contains(n), "500 to 100000")?.unwrap_or(25_000),
+        fps,
+        kbps,
         seconds: value(args, "--seconds", |n: &f64| *n > 0.0, "a positive number")?,
         trace: flag(args, "--trace").map(String::from),
     })
@@ -142,11 +148,14 @@ mod tests {
     #[test]
     fn options_reject_typos_and_impossible_values() {
         let o = options(&args(&["--window", "Brave", "--fps", "60"])).unwrap();
-        assert_eq!((o.window.as_deref(), o.fps, o.kbps), (Some("Brave"), 60, 25_000));
+        // 60 fps: the default 25 Mbit/s would be ~52 KB frames, so it drops to the ceiling
+        assert_eq!((o.window.as_deref(), o.fps, o.kbps), (Some("Brave"), 60, 21_504));
         // a typo must not quietly stream the whole desktop instead of one window
         assert!(options(&args(&["--windw", "Brave"])).unwrap_err().contains("--windw"));
         assert!(options(&args(&["--fps", "0"])).is_err());
         assert!(options(&args(&["--kbps", "5000000"])).is_err());
+        // over the goggles' frame-size limit for that frame rate: the stream would freeze
+        assert!(options(&args(&["--fps", "100", "--kbps", "50000"])).unwrap_err().contains("35840"));
         assert!(options(&args(&["--window"])).is_err(), "a flag without its value");
     }
 }
