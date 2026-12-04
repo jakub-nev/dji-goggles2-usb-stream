@@ -550,3 +550,31 @@ Plan: `docs/superpowers/plans/2026-12-04-goggles2-stream-windows-app.md`, branch
   - Driver: its `DriverSetup64.bat` adds INFs listing `VID_2CA3&PID_0020&MI_03`..`MI_07`. Interface 4 then got `oem52.inf` (provider libusb-win32, 5.0.0.7), service `libusb0_device`, kernel file `libusb0_device.sys` 1.2.6.0, with devices `\.\libusb0-0001..0005`.
   - The app talks to that driver directly (`DeviceIoControl`, `driver_api.h` layout), never replacing it: handshake OK; 30 s of Brave with failed 0, dropped 0, PC delay p50 8.2 ms, USB write p50 0.23 ms (as WinUSB).
   - Owner, starting the app from the Start menu with DJI's driver: "looks good".
+
+## 2026-12-04 AMD and Intel graphics cards (0.3.0): Windows' hardware encoder
+
+Spec `docs/superpowers/specs/2026-12-04-other-graphics-cards-design.md`, plan `docs/superpowers/plans/2026-12-04-other-graphics-cards.md`, branch `other-gpus`.
+
+- **What was built:**
+  - the device is created on the high-performance adapter (`EnumAdapterByGpuPreference`);
+  - NVENC on NVIDIA; otherwise Media Foundation's hardware H.264 encoder on that adapter (`MFTEnum2` with the adapter LUID), fed the NV12 texture directly and driven through its event queue;
+  - the output is checked against the goggles' rules (`h264::goggles_rules`), and SPS/PPS repaired (`ParamSets`);
+  - the encoder's name shows in Advanced and in the log; `--encoder auto|nvenc|mf` forces one.
+- **This PC can only run NVIDIA's MFT** ("NVIDIA H.264 Encoder MFT"): the Xeon E5-2673 v3 has no integrated graphics. AMD, Intel and dual-chip laptops are untested.
+- **NVIDIA's MFT and the settings:**
+  - it rejects `CODECAPI_AVEncMPVDefaultBPictureCount` (harmless: Baseline has no B-frames);
+  - it accepts but ignores min/max QP, `AVEncVideoEncodeQP` (in CBR, VBR and Quality modes) and the `DisplayRemoting` scenario;
+  - other rate modes (peak-constrained, low-delay VBR) and max bitrate change nothing; buffer in/out level aren't taken.
+- **Goggles run 1 (MF, Brave video on screen 2): froze after ~20 s.**
+  - Frames came out 60–150 KB (the cap is 56 KB). Each was dropped, every requested IDR was too big as well, and 50–90 frames a second were dropped.
+  - Cause: `CODECAPI_AVEncCommonBufferSize` is **in bytes**. Given in bits, it was 8 frames' worth.
+  - With one frame in bytes, keyframes after the first are 45 KB on 16-pixel test detail, as NVENC's. The encoder's first keyframe was still 97 KB (no rate-control history), so the first frame now goes out at 3 Mbit/s, and the full bitrate returns after it.
+  - The plan's 64-pixel test blocks compressed too easily to show this. `mf_keyframes_fit_on_detailed_content` (16-pixel) reproduced it, failing first; NVENC passes the same test.
+- **Goggles run 1 again (MF, fixed, 120 s with a replug):**
+  - 9 frames dropped in 120 s, each oversize. After each one the stream went on within 10–30 ms: the next keyframe fit.
+  - Largest frame sent 55.7 KB; PC delay p50 9.0 ms; encode p50 6.2 ms.
+  - The replug (~108 s) reconnected, and the session was back at ~114 s.
+  - Owner: "looked good".
+- **Run 2 (NVENC, 60 s, same screen):** 0 dropped, largest frame 31 KB (its one-frame buffer holds tightly), PC delay p50 10.0 ms, encode p50 6.6 ms. Owner: "looked good".
+- **Run 3:** installed 0.3.0 from the Start menu picked NVENC by itself: session up, ~68 fps, PC delay ~11 ms. Owner: "looked good".
+- **Seen in passing:** `sources::tests::list_has_the_primary_monitor_first_and_not_ourselves` matched "ourselves" by exe name, so it failed whenever a parallel capture-test process of the same exe had a window up. It now matches by process ID, as `list()` does.
