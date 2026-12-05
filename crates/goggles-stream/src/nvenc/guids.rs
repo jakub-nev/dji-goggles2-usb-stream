@@ -2,6 +2,9 @@
 //! its `static const GUID`s and the `*_VER` macros, copied verbatim.
 use super::sys::GUID;
 
+// bindgen ran for Windows; NVENC's structs embed GUIDs, so a wrong size shifts every field after one
+const _: () = assert!(size_of::<GUID>() == 16);
+
 pub const NVENCAPI_MAJOR_VERSION: u32 = 12;
 pub const NVENCAPI_MINOR_VERSION: u32 = 1;
 pub const NVENCAPI_VERSION: u32 = NVENCAPI_MAJOR_VERSION | (NVENCAPI_MINOR_VERSION << 24);
