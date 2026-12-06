@@ -595,3 +595,24 @@ Spec `docs/superpowers/specs/2026-12-04-fit-fill-design.md`, branch `fit-fill`.
 - **Goggles, square Notepad window (900×900):** Fit showed the whole square with bars at the sides; Fill covered the screen, with the top and bottom cut off. Both 19 s, 0 dropped. Owner: "yes".
 - **Live switching in the app** (Change to the Notepad window, then toggling Fit and Fill): owner "looks ok". The owner then streamed Whole screen 1 (3440×1440, ultrawide) in Fill.
 - **Back-to-back sessions:** a CLI run started the moment the previous one ended was refused, with "simulator mode refused, status d6", until a replug. It's the same refusal as after part 2's settings change. The app never does this, since it keeps one session for its life. For tests: replug, or don't start a new process right after one ends.
+
+## 2026-12-06 Linux spike: portal + PipeWire DMA-BUF with explicit sync → EGL → NVENC → goggles
+
+Spec `docs/superpowers/specs/2026-12-05-linux-app-design.md`, plan `docs/superpowers/plans/2026-12-05-linux-part1-spike.md`. The spike is `goggles-stream --spike` on branch `linux-spike`: pushed, never merged. Ubuntu 26.04, GNOME 50.1, PipeWire 1.6.2, RTX 3080 with driver 580. Logs were in the session's scratch folder and are gone; the numbers are kept here.
+
+- **What GNOME gives, window or monitor:** DMA-BUF, modifier `0x300000000e08014`, with `SPA_META_SyncTimeline` (three datas: the DMA-BUF, then the acquire and release syncobjs). Its first offer is modifier 0; ours is picked on the second. EGL imports all `0x3000000006060xx` and `0x300000000e080xx` modifiers as `GL_TEXTURE_2D` (not external-only). Shared memory works too when asked for (`--shm`): upload ~12 ms at 3440×1440.
+- **Not black:** yes, correct orientation and colours, in a window cast and a monitor cast.
+- **NVENC takes the GL texture directly:** `NV_ENC_DEVICE_TYPE_OPENGL` with the current context, `NV_ENC_INPUT_RESOURCE_TYPE_OPENGL_TEX`, `ABGR`. No CUDA needed. Per frame: wait + import + blit to 1920×1080 ~1.0 ms, encode ~2.7 ms, USB ~1.0 ms. `ffprobe`: Constrained Baseline 1920×1080, one reference frame.
+- **Frame rates:** a window cast is capped at 60 fps by GNOME (`max 60/1`), even on the 100 Hz monitor. A monitor cast gives up to 100.
+- **Fullscreen video in a monitor cast (the case that froze the Python reference):** no freeze. New frames kept coming with the pointer still. Owner: "looked ok".
+- **PC delay against the Python reference, same browser window, same 60 fps video, 30 s each:**
+  - spike: ~50 new frames/s (the video's rate), PC delay p50 4.8 ms, p99 5.5–11.6 ms per second;
+  - Python (`--timing-log`, a `delay_ms` field added on `linux-spike`): p50 ~32 ms, p99 ~75 ms over its last 7 s. Its `videorate` re-stamps frames, so this is approximate, but the gap is wide. Windows 0.3.0: 8–11 ms.
+- **Stutter, and its cause:** the first window run into the goggles stuttered (each picture clean, motion hitching). A trace showed GNOME delivering on a 10/20 ms beat, while the loop's 20 ms repeat landed on the same slots and pushed 269 of 1,428 new frames back by 10 ms. With the repeat at 45 ms the cadence follows the arrivals (arrival → send p90 5.5 ms) and the owner said "looked ok". **Windows `stream.rs` has the same 20 ms repeat;** part 2's shared loop fixes it for both.
+- **Window casts come in a monitor-sized buffer:** the buffer is the size of the monitor the window is on (3440×1440 or 1920×1080), and `SPA_META_VideoCrop` gives the window's area (Calculator: 410×666 at 0,0). Without the crop, a small window shows small, in a corner, in black. Some buffers carry a 0×0 crop; not confirmed why (likely buffers without a new picture). OBS skips buffers whose chunk size is 0 and only uses a valid crop: part 2 does the same.
+- **Restore token** (`persist_mode` 2, a new token saved after each start):
+  1. the same window, after the spike restarts, even moved to the other monitor: no dialog (0.0 s);
+  2. the program closed and reopened in between: no dialog, and the new window is found;
+  3. the program not running: **GNOME shows the dialog** (the owner cancelled it, and the spike exited "nothing picked").
+  So the app restores quietly at start and when the pilot clicks Start, but never by itself after the window goes away: that would pop up the dialog.
+- **Not checked:** resizing or minimising the window mid-run, unplugging mid-run, KDE.
