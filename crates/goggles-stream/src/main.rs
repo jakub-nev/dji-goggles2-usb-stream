@@ -37,6 +37,8 @@ mod nvenc;
 mod settings;
 #[cfg(windows)]
 mod sources;
+#[cfg(target_os = "linux")]
+mod spike_linux;
 #[cfg(windows)]
 mod stream;
 mod usb;
@@ -104,8 +106,15 @@ fn main() {
     if let Err(e) = options(&args).and_then(|o| stream::run(o, &stream::Control::default())) {
         fail(&e);
     }
+    #[cfg(target_os = "linux")]
+    if args.first().is_some_and(|a| a == "--spike") {
+        if let Err(e) = spike_linux::run(&args[1..]) {
+            fail(&e);
+        }
+        return;
+    }
     #[cfg(not(windows))]
-    fail("streaming is Windows only until part 3; --handshake works here");
+    fail("streaming is Windows only until part 3; --handshake and --spike work here");
 }
 
 /// The streaming options; a typo or an impossible value is an error, never a silent default

@@ -123,7 +123,9 @@ def main():
                     if usb:
                         link.send_au(au, t)
                         if timing:
-                            timing.write(f'{time.monotonic():.4f} sent {len(au)}\n')
+                            # SPIKE: PC delay as the Rust spike measures it, from pipewiresrc's buffer to USB done
+                            delay = (enc.encoder.running_time_ns() - got[1]) / 1e6
+                            timing.write(f'{time.monotonic():.4f} sent {len(au)} delay_ms={delay:.2f}\n')
                         sent_bytes += len(au)
                         if saved:
                             saved.write(au)

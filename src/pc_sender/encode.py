@@ -64,6 +64,10 @@ class Encoder:
     def stop(self) -> None:
         self.pipeline.set_state(Gst.State.NULL)
 
+    def running_time_ns(self) -> int:
+        """SPIKE (linux-spike branch): now on the pts clock (pipewiresrc do-timestamp), for the PC delay."""
+        return self.pipeline.get_clock().get_time() - self.pipeline.get_base_time()
+
     def pull(self, timeout_s: float) -> tuple[bytes, int] | None:
         """(Annex-B access unit, pts in ns), or None if nothing came within timeout_s."""
         sample = self.sink.emit('try-pull-sample', int(timeout_s * Gst.SECOND))
