@@ -45,7 +45,7 @@ Bring the Windows app (0.3.0: window, auto start/stop, Fit/Fill, Advanced) to Li
 
 ### Shape
 
-Same crate (`goggles-stream`), with per-OS modules behind `cfg`. These are shared with no OS code, moving out of their Windows-only `cfg` where needed: the protocol crate, `usb.rs`, `engine.rs`, the frame loop logic in `stream.rs` (pacing, IDR schedule, flow control, stats, hints), `settings.rs`, `view.rs` and `gui.rs`. The loop talks to a per-OS "frame path" that provides `latest()`, `wait_frame()` and `encode(force_idr)`. On Windows that is today's capture → converter → encoder; on Linux it is the path below. **Builder's call:** where exactly to cut stream.rs, keeping Windows behaviour byte-for-byte unchanged (its tests must still pass on Windows).
+Same crate (`goggles-stream`), with per-OS modules behind `cfg`. These are shared with no OS code, moving out of their Windows-only `cfg` where needed: the protocol crate, `usb.rs`, `engine.rs`, the frame loop logic in `stream.rs` (pacing, IDR schedule, flow control, stats, hints), `settings.rs`, `view.rs` and `gui.rs`. The loop talks to a per-OS "frame path" that provides `latest()`, `wait_frame()` and `encode(force_idr)`. On Windows that is today's capture → converter → encoder; on Linux it is the path below. **Builder's call:** where exactly to cut stream.rs, keeping Windows behaviour unchanged except the repeat timing below (its tests must still pass on Windows).
 
 ### Capture (Linux)
 
@@ -97,6 +97,16 @@ An AppImage on Releases, built on an older Ubuntu (22.04) so its glibc runs on m
 2. **The real path:** the shared frame loop, the Linux frame path with the shared-memory fallback, and the command-line mode, with tests.
 3. **The app:** window, picker, USB setup, settings, log, one copy.
 4. **AppImage** and the README's Linux section, replacing the Python one as the recommended way.
+
+## Spike results and decisions (2026-12-06)
+
+The spike (`work/NOTES.md` "2026-12-06 Linux spike", branch `linux-spike`) settled the builder's open calls and found three things the design didn't know:
+
+- **Decided by the spike:** NVENC takes the GL texture directly (`NV_ENC_DEVICE_TYPE_OPENGL`, no CUDA). The CPU syncobj wait costs nothing measurable (wait + import + blit ~1 ms): no GPU-side wait. PC delay p50 4.8 ms, against ~32 ms for the Python reference on the same window.
+- **Window casts come in a monitor-sized buffer.** `SPA_META_VideoCrop` gives the window's area inside it. The path requests that meta and scales only the crop (Fit or Fill applies to the crop). A buffer whose crop is 0×0 keeps the last valid crop; a buffer with no picture (chunk size 0, or flagged corrupted) is handed back unused, as OBS does.
+- **GNOME caps window casts at 60 fps;** monitor casts reach 100.
+- **Restore tokens behave as hoped, with one limit:** the same window, or its program reopened, restores without a dialog; with the program not running, GNOME shows the dialog. So the app opens the portal only at app start, on Start and on Change, never by itself; a settings change keeps the open portal session.
+- **Repeat timing (owner's decision, 2026-12-06: both systems).** The loop repeated the last frame after two periods (20 ms at 100 fps). That collided with GNOME's 10/20 ms delivery and held one new frame in five back by 10 ms: visible stutter. The repeat now comes after 45 ms, or two periods if longer, on Linux and Windows. The owner re-checks Windows on its boot before release.
 
 ## Testing
 
