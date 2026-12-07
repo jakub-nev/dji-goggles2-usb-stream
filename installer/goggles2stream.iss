@@ -1,6 +1,6 @@
 ; Goggles 2 Stream installer (Inno Setup 6). Per-user: no admin prompt; nothing from DJI.
 ; Build: cargo build --release -p goggles-stream, then
-;   ISCC /DAppVersion=0.3.0 installer\goggles2stream.iss   ->  target\installer\Goggles2Stream-setup.exe
+;   ISCC /DAppVersion=0.4.0 installer\goggles2stream.iss   ->  target\installer\Goggles2Stream-setup.exe
 ; The name is a placeholder until the owner chooses one (also APP_NAME in crates/goggles-stream/src/gui.rs).
 #define AppName "Goggles 2 Stream"
 #ifndef AppVersion
