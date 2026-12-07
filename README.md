@@ -22,7 +22,7 @@ Requirements:
 
 The same program has command-line modes for developers, listed at the top of `crates/goggles-stream/src/main.rs`. Run them from cmd or Git Bash: PowerShell doesn't wait for window programs, so their output is lost there. `--encoder auto|nvenc|mf` forces an encoder (`mf` is Windows' own hardware encoder, the AMD and Intel path).
 
-Building: `cargo build --release -p goggles-stream`, then `ISCC /DAppVersion=0.3.0 installer\goggles2stream.iss` (Inno Setup 6) for the installer.
+Building: `cargo build --release -p goggles-stream`, then `ISCC /DAppVersion=0.4.0 installer\goggles2stream.iss` (Inno Setup 6) for the installer.
 
 ## Linux (Python reference)
 
