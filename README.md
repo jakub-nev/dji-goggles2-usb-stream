@@ -1,6 +1,6 @@
-# PC → DJI Goggles 2 over USB
+# Goggles 2 Stream: PC FPV simulators in DJI Goggles 2 over USB
 
-Stream your Windows or Linux desktop, or one app window such as an FPV simulator, straight into stock DJI Goggles 2. It uses a plain USB-A to USB-C cable and the goggles' DJI Virtual Flight mode, with no phone and no bridge board.
+Play Liftoff, Velocidrone, Uncrashed or any other FPV simulator in stock DJI Goggles 2. Goggles 2 Stream sends your simulator's window, or your whole Windows or Linux desktop, straight into the goggles. It uses a plain USB-A to USB-C cable and the goggles' DJI Virtual Flight mode: no phone, no capture box, no bridge board, and nothing installed on the goggles.
 
 ## Windows: Goggles 2 Stream
 
@@ -49,6 +49,29 @@ Other options:
 - An NVIDIA GPU with GStreamer's `nvh264enc`.
 - Python 3 with PyGObject (GStreamer bindings) and `pyusb` (libusb-1.0).
 - Access to the goggles' USB device, for example the udev rule `SUBSYSTEM=="usb", ATTR{idVendor}=="2ca3", MODE="0666"`.
+
+## FAQ
+
+**Can I use DJI Goggles 2 with an FPV simulator on my PC?**
+Yes, that is what this is for. Any simulator or game window works, because the app sends a window or a whole screen. Your radio connects to the PC as with any simulator (USB joystick mode); the goggles only show the picture.
+
+**Do DJI Goggles 2 have an HDMI or AV input?**
+No. This uses the goggles' USB-C port in **DJI Virtual Flight** mode, which normally shows DJI's phone simulator. The app speaks that protocol from the PC instead.
+
+**Do I need a phone, the DJI Fly app or a capture box?**
+No. Only the goggles, a USB-A to USB-C data cable and the PC.
+
+**What is the delay?**
+The Windows app adds about 10 ms on the PC; its window shows the current value as "PC delay". The goggles' own display delay comes on top and hasn't been measured.
+
+**Does it work with DJI Goggles 3, Goggles Integra or other goggles?**
+Only DJI Goggles 2 is tested. Others are untested: please report how it goes in an issue.
+
+**Can it harm the goggles?**
+Nothing is installed or changed on the goggles. At worst, a bad stream leaves their screen black until you turn them off and on.
+
+**Mac?**
+Not supported.
 
 ## How it works
 
