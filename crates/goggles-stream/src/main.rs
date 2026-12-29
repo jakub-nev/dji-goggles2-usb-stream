@@ -42,7 +42,7 @@ mod gui;
 mod libusb0;
 #[cfg(windows)]
 mod mf;
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))] // LinuxPath uses it from Task 6
 mod nvenc;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
