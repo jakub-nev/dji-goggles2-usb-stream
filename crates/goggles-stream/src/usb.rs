@@ -6,8 +6,8 @@ use nusb::{Endpoint, MaybeFuture};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const VID: u16 = 0x2CA3;
-const PID: u16 = 0x0020;
+pub const VID: u16 = 0x2CA3;
+pub const PID: u16 = 0x0020;
 const INTERFACE: u8 = 4;
 const EP_OUT: u8 = 0x04;
 const EP_IN: u8 = 0x85;

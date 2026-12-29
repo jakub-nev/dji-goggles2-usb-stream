@@ -22,6 +22,10 @@ mod convert;
 mod d3d;
 #[cfg(windows)]
 mod driver;
+#[cfg(target_os = "linux")]
+#[path = "udev.rs"]
+#[allow(dead_code)] // the app uses it from Task 7
+mod driver;
 #[cfg(windows)]
 mod encoder;
 #[cfg(windows)]
