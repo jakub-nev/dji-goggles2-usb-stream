@@ -629,3 +629,4 @@ Plan `docs/superpowers/plans/2026-12-06-linux-part2-app.md`, branch `linux-app`.
 - **Set up**, with the PC's older rule moved away: "USB access needed", one password, and the session was up 3 s after the click, without a replug. The device then has `uaccess` and an ACL for the logged-in user only.
 - **Goggles unplugged mid-stream** (after 73 minutes of the same run): the app went back to waiting for them and kept running.
 - **AppImage:** built on Ubuntu 24.04 by the GitHub workflow, 5.2 MB. 22.04's PipeWire headers (0.3.48) are too old for the `pipewire` crate.
+- **Release 0.5.0** has the Linux AppImage and the unchanged 0.4.0 Windows installer. The shared loop is only compile-checked on Windows. Before the next Windows installer: `cargo test -p goggles -p goggles-stream`, and a 60 s window run in the goggles, because the repeat went from 20 to 45 ms there too.
