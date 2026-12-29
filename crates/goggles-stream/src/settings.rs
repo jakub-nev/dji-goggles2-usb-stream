@@ -1,7 +1,8 @@
-//! The pilot's choices, in %APPDATA%\Goggles2Stream\settings.txt as key=value lines.
+//! The pilot's choices as key=value lines, in %APPDATA%\Goggles2Stream\settings.txt on Windows and
+//! ~/.config/goggles2stream/settings.txt on Linux.
 //! Loading never fails: a missing or damaged file gives the defaults, and keys this version doesn't
 //! know (a newer version's) are kept when saving.
-use crate::sources::Choice;
+use crate::choice::Choice;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -20,11 +21,26 @@ impl Default for Settings {
     }
 }
 
-const KNOWN: [&str; 7] = ["source", "monitor", "exe", "title", "fps", "kbps", "picture"];
+const KNOWN: [&str; 9] = ["source", "monitor", "exe", "title", "portal", "token", "fps", "kbps", "picture"];
 
+#[cfg(windows)]
 pub fn path() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     base.join("Goggles2Stream").join("settings.txt")
+}
+
+#[cfg(target_os = "linux")]
+pub fn path() -> PathBuf {
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    config_dir(var("XDG_CONFIG_HOME"), var("HOME")).join("settings.txt")
+}
+
+/// $XDG_CONFIG_HOME, which only counts when absolute (the XDG spec), else ~/.config.
+#[cfg(target_os = "linux")]
+fn config_dir(xdg: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    xdg.filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.unwrap_or_else(std::env::temp_dir).join(".config"))
+        .join("goggles2stream")
 }
 
 impl Settings {
@@ -41,6 +57,12 @@ impl Settings {
             Some("monitor") => get("monitor").and_then(|v| v.parse().ok()).map(Choice::Monitor),
             Some("window") => match (get("exe"), get("title")) {
                 (Some(exe), title) if !exe.is_empty() => Some(Choice::Window { exe: exe.into(), title: title.unwrap_or("").into() }),
+                _ => None,
+            },
+            Some("portal") => match (get("portal"), get("token")) {
+                (Some(kind @ ("window" | "monitor")), Some(token)) if !token.is_empty() => {
+                    Some(Choice::Picked { window: kind == "window", token: token.into() })
+                }
                 _ => None,
             },
             _ => None,
@@ -68,6 +90,9 @@ impl Settings {
         match &self.choice {
             Some(Choice::Monitor(n)) => text += &format!("source=monitor\nmonitor={n}\n"),
             Some(Choice::Window { exe, title }) => text += &format!("source=window\nexe={exe}\ntitle={}\n", title.replace('\n', " ")),
+            Some(Choice::Picked { window, token }) => {
+                text += &format!("source=portal\nportal={}\ntoken={}\n", if *window { "window" } else { "monitor" }, token.replace('\n', " "));
+            }
             None => {}
         }
         text += &format!("fps={}\nkbps={}\npicture={}\n", self.fps, self.kbps, if self.fill { "fill" } else { "fit" });
@@ -83,7 +108,6 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sources::Choice;
 
     fn temp(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("goggles2stream-test-{}-{name}", std::process::id()));
@@ -100,6 +124,28 @@ mod tests {
         let m = Settings { choice: Some(Choice::Monitor(1)), ..Settings::default() };
         m.save(&p).unwrap();
         assert_eq!(Settings::load(&p), m);
+    }
+
+    #[test]
+    fn a_portal_pick_round_trips_and_needs_its_token() {
+        let p = temp("portal");
+        let s = Settings { choice: Some(Choice::Picked { window: true, token: "abc-123".into() }), ..Settings::default() };
+        s.save(&p).unwrap();
+        assert_eq!(Settings::load(&p), s);
+        let m = Settings { choice: Some(Choice::Picked { window: false, token: "abc-123".into() }), ..Settings::default() };
+        m.save(&p).unwrap();
+        assert_eq!(Settings::load(&p), m);
+        std::fs::write(&p, "source=portal\nportal=window\n").unwrap();
+        assert_eq!(Settings::load(&p).choice, None, "without a token there is nothing to restore");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_settings_live_in_xdg_config_home() {
+        assert_eq!(config_dir(Some("/x/cfg".into()), Some("/home/p".into())), PathBuf::from("/x/cfg/goggles2stream"));
+        assert_eq!(config_dir(None, Some("/home/p".into())), PathBuf::from("/home/p/.config/goggles2stream"));
+        // the XDG spec: a relative path is invalid and ignored; so is an empty one
+        assert_eq!(config_dir(Some("cfg".into()), Some("/home/p".into())), PathBuf::from("/home/p/.config/goggles2stream"));
     }
 
     #[test]

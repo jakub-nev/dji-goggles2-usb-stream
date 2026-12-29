@@ -1,17 +1,36 @@
-//! NVENC fed D3D11 NV12 textures, with the goggles' stream settings (spec "Stream"):
+//! NVENC fed GPU textures (D3D11 NV12 on Windows, OpenGL RGBA on Linux), with the goggles' stream settings
+//! (spec "Stream"):
 //! H.264 Baseline, 1920x1080, one reference frame, one slice, no B-frames, SPS/PPS before every IDR,
 //! CBR with a one-frame VBV, IDRs only when asked (the sender schedules them). Synchronous: one frame in, one AU out.
 mod guids;
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unused_imports, clippy::all)]
 mod sys;
 
-use crate::convert::{OUT_H, OUT_W};
+use crate::fit::{OUT_H, OUT_W};
 use guids::*;
 use std::ffi::c_void;
 use std::ptr::null_mut;
 use sys::*;
+#[cfg(windows)]
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
+#[cfg(windows)]
 use windows::core::Interface;
+
+#[cfg(windows)]
+const LIBRARY: &str = "nvEncodeAPI64.dll";
+#[cfg(target_os = "linux")]
+const LIBRARY: &str = "libnvidia-encode.so.1";
+/// The first drivers with this NVENC version (12.1).
+#[cfg(windows)]
+const OLDEST_DRIVER: &str = "531.61";
+#[cfg(target_os = "linux")]
+const OLDEST_DRIVER: &str = "530.41";
+
+/// What NVENC reads frames from, kept alive while it is registered.
+#[cfg(windows)]
+type Input = ID3D11Texture2D;
+#[cfg(target_os = "linux")]
+type Input = Box<NV_ENC_INPUT_RESOURCE_OPENGL_TEX>;
 
 #[derive(Clone, Copy)]
 pub struct EncoderSettings {
@@ -24,8 +43,9 @@ pub struct Encoder {
     enc: *mut c_void,
     bitstream: NV_ENC_OUTPUT_PTR,
     /// The registered input texture: the converter's output, which never changes.
-    registered: Option<(ID3D11Texture2D, NV_ENC_REGISTERED_PTR)>,
+    registered: Option<(Input, NV_ENC_REGISTERED_PTR)>,
     frame: u64,
+    #[cfg(windows)]
     _device: ID3D11Device, // NVENC holds a raw pointer to it
     _lib: libloading::Library,
 }
@@ -47,17 +67,39 @@ macro_rules! call {
     }};
 }
 
+/// NVENC comes with the NVIDIA driver, so it is loaded when needed.
+fn open_library(name: &str) -> Result<libloading::Library, String> {
+    unsafe { libloading::Library::new(name) }
+        .map_err(|e| format!("no NVIDIA encoder ({name}): an NVIDIA GPU and driver are needed ({e})"))
+}
+
 impl Encoder {
+    #[cfg(windows)]
     pub fn new(device: &ID3D11Device, s: EncoderSettings) -> Result<Encoder, String> {
-        let lib = unsafe { libloading::Library::new("nvEncodeAPI64.dll") }
-            .map_err(|e| format!("no NVIDIA encoder (nvEncodeAPI64.dll): an NVIDIA GPU and driver are needed ({e})"))?;
+        let mut me = Encoder::open(NV_ENC_DEVICE_TYPE_DIRECTX, device.as_raw(), device.clone())?;
+        me.initialize(s)?;
+        Ok(me)
+    }
+
+    /// For textures of the GL context that is current on this thread. It has to stay current for every
+    /// call, and outlive the encoder.
+    #[cfg(target_os = "linux")]
+    pub fn new_gl(s: EncoderSettings) -> Result<Encoder, String> {
+        let mut me = Encoder::open(NV_ENC_DEVICE_TYPE_OPENGL, null_mut())?;
+        me.initialize(s)?;
+        Ok(me)
+    }
+
+    /// Loads NVENC and opens a session on `device`; `initialize` comes next.
+    fn open(device_type: NV_ENC_DEVICE_TYPE, device: *mut c_void, #[cfg(windows)] keep: ID3D11Device) -> Result<Encoder, String> {
+        let lib = open_library(LIBRARY)?;
         unsafe {
             let max_version: libloading::Symbol<unsafe extern "C" fn(*mut u32) -> NVENCSTATUS> =
                 lib.get(b"NvEncodeAPIGetMaxSupportedVersion").map_err(|e| e.to_string())?;
             let mut v = 0;
             max_version(&mut v);
             if (v >> 4, v & 0xF) < (NVENCAPI_MAJOR_VERSION, NVENCAPI_MINOR_VERSION) {
-                return Err("NVIDIA driver too old: update to 531.61 or newer".into());
+                return Err(format!("NVIDIA driver too old: update to {OLDEST_DRIVER} or newer"));
             }
         }
         let mut api: NV_ENCODE_API_FUNCTION_LIST = unsafe { std::mem::zeroed() };
@@ -72,18 +114,31 @@ impl Encoder {
 
         let mut open: NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS = unsafe { std::mem::zeroed() };
         open.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
-        open.deviceType = NV_ENC_DEVICE_TYPE_DIRECTX;
-        open.device = device.as_raw();
+        open.deviceType = device_type;
+        open.device = device;
         open.apiVersion = NVENCAPI_VERSION;
         let mut enc = null_mut();
         call!(api, null_mut::<c_void>(), nvEncOpenEncodeSessionEx(&mut open, &mut enc))?;
         // from here on, Drop cleans up
-        let mut me = Encoder { api, enc, bitstream: null_mut(), registered: None, frame: 0, _device: device.clone(), _lib: lib };
+        Ok(Encoder {
+            api,
+            enc,
+            bitstream: null_mut(),
+            registered: None,
+            frame: 0,
+            #[cfg(windows)]
+            _device: keep,
+            _lib: lib,
+        })
+    }
 
+    /// The goggles' stream settings, the same on both systems.
+    fn initialize(&mut self, s: EncoderSettings) -> Result<(), String> {
+        let (api, enc) = (self.api, self.enc);
         let mut preset: NV_ENC_PRESET_CONFIG = unsafe { std::mem::zeroed() };
         preset.version = NV_ENC_PRESET_CONFIG_VER;
         preset.presetCfg.version = NV_ENC_CONFIG_VER;
-        call!(me.api, enc, nvEncGetEncodePresetConfigEx(
+        call!(api, enc, nvEncGetEncodePresetConfigEx(
             enc, NV_ENC_CODEC_H264_GUID, NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &mut preset))?;
         let mut cfg = preset.presetCfg;
         // IDRs only when asked: the sender schedules them by clock time (stream::idr_due)
@@ -121,30 +176,60 @@ impl Encoder {
         init.enableEncodeAsync = 0;
         init.enablePTD = 1;
         init.encodeConfig = &mut cfg;
-        call!(me.api, enc, nvEncInitializeEncoder(enc, &mut init))?;
+        call!(api, enc, nvEncInitializeEncoder(enc, &mut init))?;
 
         let mut bs: NV_ENC_CREATE_BITSTREAM_BUFFER = unsafe { std::mem::zeroed() };
         bs.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
-        call!(me.api, enc, nvEncCreateBitstreamBuffer(enc, &mut bs))?;
-        me.bitstream = bs.bitstreamBuffer;
-        Ok(me)
+        call!(api, enc, nvEncCreateBitstreamBuffer(enc, &mut bs))?;
+        self.bitstream = bs.bitstreamBuffer;
+        Ok(())
     }
 
     /// One frame of the 1920x1080 NV12 texture as an Annex-B access unit.
+    #[cfg(windows)]
     pub fn encode(&mut self, nv12: &ID3D11Texture2D, force_idr: bool) -> Result<Vec<u8>, String> {
-        let (api, enc) = (self.api, self.enc);
         if self.registered.as_ref().is_none_or(|(t, _)| t != nv12) {
-            self.unregister();
-            let mut reg: NV_ENC_REGISTER_RESOURCE = unsafe { std::mem::zeroed() };
-            reg.version = NV_ENC_REGISTER_RESOURCE_VER;
-            reg.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
-            (reg.width, reg.height) = (OUT_W, OUT_H);
-            reg.resourceToRegister = nv12.as_raw();
-            reg.bufferFormat = NV_ENC_BUFFER_FORMAT_NV12;
-            reg.bufferUsage = NV_ENC_INPUT_IMAGE;
-            call!(api, enc, nvEncRegisterResource(enc, &mut reg))?;
-            self.registered = Some((nv12.clone(), reg.registeredResource));
+            self.register(nv12.clone(), nv12.as_raw(), NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX, NV_ENC_BUFFER_FORMAT_NV12, 0)?;
         }
+        self.encode_registered(force_idr, 0)
+    }
+
+    /// One frame of the 1920x1080 RGBA8 `texture` as an Annex-B access unit.
+    #[cfg(target_os = "linux")]
+    pub fn encode_gl(&mut self, texture: u32, force_idr: bool) -> Result<Vec<u8>, String> {
+        let pitch = OUT_W * 4;
+        if self.registered.as_ref().is_none_or(|(t, _)| t.texture != texture) {
+            let mut input = Box::new(NV_ENC_INPUT_RESOURCE_OPENGL_TEX { texture, target: glow::TEXTURE_2D });
+            let resource = &raw mut *input as *mut c_void;
+            // ABGR in NVENC's word order is GL's RGBA8 in memory
+            self.register(input, resource, NV_ENC_INPUT_RESOURCE_TYPE_OPENGL_TEX, NV_ENC_BUFFER_FORMAT_ABGR, pitch)?;
+        }
+        self.encode_registered(force_idr, pitch)
+    }
+
+    fn register(
+        &mut self,
+        input: Input,
+        resource: *mut c_void,
+        kind: NV_ENC_INPUT_RESOURCE_TYPE,
+        format: NV_ENC_BUFFER_FORMAT,
+        pitch: u32,
+    ) -> Result<(), String> {
+        self.unregister();
+        let mut reg: NV_ENC_REGISTER_RESOURCE = unsafe { std::mem::zeroed() };
+        reg.version = NV_ENC_REGISTER_RESOURCE_VER;
+        reg.resourceType = kind;
+        (reg.width, reg.height, reg.pitch) = (OUT_W, OUT_H, pitch);
+        reg.resourceToRegister = resource;
+        reg.bufferFormat = format;
+        reg.bufferUsage = NV_ENC_INPUT_IMAGE;
+        call!(self.api, self.enc, nvEncRegisterResource(self.enc, &mut reg))?;
+        self.registered = Some((input, reg.registeredResource));
+        Ok(())
+    }
+
+    fn encode_registered(&mut self, force_idr: bool, pitch: u32) -> Result<Vec<u8>, String> {
+        let (api, enc) = (self.api, self.enc);
         let mut map: NV_ENC_MAP_INPUT_RESOURCE = unsafe { std::mem::zeroed() };
         map.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
         map.registeredResource = self.registered.as_ref().unwrap().1;
@@ -152,7 +237,7 @@ impl Encoder {
 
         let mut pic: NV_ENC_PIC_PARAMS = unsafe { std::mem::zeroed() };
         pic.version = NV_ENC_PIC_PARAMS_VER;
-        (pic.inputWidth, pic.inputHeight) = (OUT_W, OUT_H);
+        (pic.inputWidth, pic.inputHeight, pic.inputPitch) = (OUT_W, OUT_H, pitch);
         pic.inputBuffer = map.mappedResource;
         pic.bufferFmt = map.mappedBufferFmt;
         pic.outputBitstream = self.bitstream;
@@ -194,7 +279,7 @@ impl Drop for Encoder {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use crate::convert::Converter;
@@ -282,6 +367,114 @@ mod tests {
         for _ in 2..=4 {
             let n = enc.encode(&nv12, false).unwrap().len();
             assert!(n < 2_000, "{n}-byte P frame");
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod gl_tests {
+    use super::*;
+    use crate::gl::{DRM_FORMAT_MOD_INVALID, FrameFormat, Gl, Rect, XRGB8888};
+    use goggles::duml::MAX_FRAME;
+    use goggles::h264::{app_layout, goggles_rules, nal_type, parse_sps, split_nals};
+
+    const S: EncoderSettings = EncoderSettings { fps: 100, kbps: 25_000 };
+
+    fn types(au: &[u8]) -> Vec<u8> {
+        split_nals(au).iter().map(|n| nal_type(n)).collect()
+    }
+
+    /// Random solid-colour blocks, new for each `seed`, as d3d::blocks_bgra_sized on Windows: small blocks
+    /// are detailed content that is hard to compress.
+    fn blocks_bgra(w: usize, h: usize, seed: u32, block: usize) -> Vec<u8> {
+        let cols = w.div_ceil(block);
+        let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+        let colours: Vec<[u8; 4]> = (0..cols * h.div_ceil(block))
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let b = state.to_be_bytes(); // the high bytes: an LCG's low bits repeat quickly
+                [b[0], b[1], b[2], 255]
+            })
+            .collect();
+        let mut px = Vec::with_capacity(w * h * 4);
+        for by in 0..h.div_ceil(block) {
+            let row: Vec<u8> = (0..w).flat_map(|x| colours[by * cols + x / block]).collect();
+            for _ in 0..block.min(h - by * block) {
+                px.extend_from_slice(&row);
+            }
+        }
+        px
+    }
+
+    fn show(gl: &mut Gl, bgra: &[u8]) {
+        gl.upload(&FrameFormat { w: 1920, h: 1080, fourcc: XRGB8888, modifier: DRM_FORMAT_MOD_INVALID }, bgra, 1920 * 4).unwrap();
+        gl.blit(Rect { x: 0, y: 0, w: 1920, h: 1080 }, false);
+    }
+
+    /// A mid-grey frame and an encoder at the goggles' settings. The encoder last: it drops before its context.
+    fn setup() -> (Gl, Encoder) {
+        let mut gl = Gl::new().unwrap();
+        show(&mut gl, &[128, 128, 128, 255].repeat(1920 * 1080));
+        (gl, Encoder::new_gl(S).unwrap())
+    }
+
+    #[test]
+    fn a_missing_nvidia_library_gives_plain_words() {
+        let e = open_library("libnvidia-encode-missing.so.1").err().expect("must fail");
+        assert!(e.contains("NVIDIA GPU and driver are needed"), "{e}");
+    }
+
+    #[test]
+    fn first_frame_is_idr_with_app_settings() {
+        let (gl, mut enc) = setup();
+        let au = app_layout(&enc.encode_gl(gl.output_texture(), true).unwrap());
+        assert_eq!(types(&au), [7, 8, 5]);
+        let sps = parse_sps(split_nals(&au)[0]).unwrap();
+        assert_eq!((sps.profile_idc, sps.num_ref_frames, sps.width, sps.height), (66, 1, 1920, 1080));
+    }
+
+    #[test]
+    fn p_frames_then_forced_idr() {
+        let (gl, mut enc) = setup();
+        let mut encode = |idr| types(&app_layout(&enc.encode_gl(gl.output_texture(), idr).unwrap()));
+        assert_eq!(encode(true), [7, 8, 5]);
+        for _ in 2..=4 {
+            assert_eq!(encode(false), [1]);
+        }
+        assert_eq!(encode(true), [7, 8, 5]);
+    }
+
+    #[test]
+    fn static_p_frames_are_small() {
+        // repeats of a still picture must cost next to nothing
+        let (gl, mut enc) = setup();
+        enc.encode_gl(gl.output_texture(), true).unwrap();
+        for _ in 2..=4 {
+            let n = enc.encode_gl(gl.output_texture(), false).unwrap().len();
+            assert!(n < 2_000, "{n}-byte P frame");
+        }
+    }
+
+    #[test]
+    fn nvenc_frames_follow_the_goggles_rules() {
+        let mut gl = Gl::new().unwrap();
+        let mut enc = Encoder::new_gl(S).unwrap();
+        for seed in 0..=120 {
+            show(&mut gl, &blocks_bgra(1920, 1080, seed, 64));
+            let au = app_layout(&enc.encode_gl(gl.output_texture(), seed == 0).unwrap());
+            assert_eq!(goggles_rules(&au), Ok(()), "frame {seed}");
+            assert!(au.len() <= MAX_FRAME, "frame {seed}: {} bytes", au.len());
+        }
+    }
+
+    #[test]
+    fn nvenc_keyframes_fit_on_detailed_content() {
+        let mut gl = Gl::new().unwrap();
+        let mut enc = Encoder::new_gl(S).unwrap();
+        for seed in 0..40 {
+            show(&mut gl, &blocks_bgra(1920, 1080, seed, 16));
+            let au = app_layout(&enc.encode_gl(gl.output_texture(), seed % 10 == 0).unwrap());
+            assert!(au.len() <= MAX_FRAME, "frame {seed}: {} bytes", au.len());
         }
     }
 }

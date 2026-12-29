@@ -530,7 +530,7 @@ impl<const N: usize> __BindgenBitfieldUnit<[u8; N]> {
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct _GUID {
-    pub Data1: ::std::os::raw::c_ulong,
+    pub Data1: u32, // was c_ulong: bindgen ran for Windows, where it is 32 bits; 64 on Linux
     pub Data2: ::std::os::raw::c_ushort,
     pub Data3: ::std::os::raw::c_ushort,
     pub Data4: [::std::os::raw::c_uchar; 8usize],
