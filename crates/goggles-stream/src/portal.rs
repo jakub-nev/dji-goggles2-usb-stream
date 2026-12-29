@@ -61,6 +61,11 @@ impl Picked {
             .map_err(|e| format!("can't get the picture from the desktop: {e}"))
     }
 
+    #[cfg(test)]
+    pub fn fake(window: bool, token: &str) -> Picked {
+        Picked { window, token: Some(token.into()), node: 0, share: None }
+    }
+
     /// As the app's window names it (view::name).
     pub fn label(&self) -> &'static str {
         if self.window { "a window" } else { "Whole screen" }

@@ -71,7 +71,7 @@ pub fn lines(status: &Status, driver: &DriverState, choice: Option<&Choice>, run
     // a run that ended with its source waits for Start: only the pilot may bring the picker back (Linux)
     let running = running && !status.closed;
     let shown = match (&status.source, choice) {
-        (_, Some(Choice::Picked { window, .. })) if status.closed => {
+        (_, Some(Choice::Picked { window, .. })) if status.closed && status.error.is_none() => {
             let text = if *window { "The window was closed: click Start when it's back, or Change" } else { "Screen sharing ended: click Start, or Change" };
             line(Dot::None, text, Some(Button::ChangeSource))
         }
@@ -80,7 +80,9 @@ pub fn lines(status: &Status, driver: &DriverState, choice: Option<&Choice>, run
         (None, Some(c)) => line(Dot::None, format!("Showing: {}", name(c)), Some(Button::ChangeSource)),
         (None, None) => line(Dot::None, "Pick what to show", Some(Button::ChangeSource)),
     };
-    let streaming = if choice.is_none() {
+    let streaming = if let (true, Some(e)) = (status.closed, &status.error) {
+        line(Dot::Red, e.clone(), None) // the pick failed: why, also before anything was ever picked
+    } else if choice.is_none() {
         line(Dot::Grey, "Pick what to show first", None)
     } else if !running {
         line(Dot::Grey, "Stopped", None)
@@ -97,14 +99,15 @@ pub fn lines(status: &Status, driver: &DriverState, choice: Option<&Choice>, run
     vec![goggles, shown, streaming, control]
 }
 
+/// "The goggles can be opened", for tests on either system.
+#[cfg(all(test, windows))]
+pub const READY: DriverState = DriverState::WinUsb;
+#[cfg(all(test, target_os = "linux"))]
+pub const READY: DriverState = DriverState::Ready;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(windows)]
-    const READY: DriverState = DriverState::WinUsb;
-    #[cfg(target_os = "linux")]
-    const READY: DriverState = DriverState::Ready;
 
     fn line(dot: Dot, text: &str, button: Option<Button>) -> Line {
         Line { dot, text: text.into(), button }
@@ -179,6 +182,20 @@ mod tests {
         let m = Choice::Picked { window: false, token: "t".into() };
         let l = lines(&Status { closed: true, ..Status::default() }, &READY, Some(&m), true);
         assert_eq!(l[1].text, "Screen sharing ended: click Start, or Change");
+    }
+
+    #[test]
+    fn a_failed_pick_says_why_and_offers_start() {
+        // cancelled, or no screen sharing on this desktop: nothing is live, and only a click asks again
+        let s = Status { closed: true, error: Some("nothing picked".into()), ..Status::default() };
+        let w = Choice::Picked { window: true, token: "t".into() };
+        let l = lines(&s, &READY, Some(&w), true);
+        assert_eq!(l[1].text, "Showing: a window");
+        assert_eq!(l[2], line(Dot::Red, "nothing picked", None));
+        assert_eq!(l[3].button, Some(Button::Start));
+        // the very first pick failed: there is nothing to start, but the reason still shows
+        let l = lines(&s, &READY, None, true);
+        assert_eq!((l[2].text.as_str(), l[3].button), ("nothing picked", None));
     }
 
     #[test]

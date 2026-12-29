@@ -16,7 +16,6 @@ macro_rules! out {
 
 #[cfg(windows)]
 mod capture;
-#[cfg_attr(not(windows), allow(dead_code))] // the Linux app uses choice, settings and view from Task 7
 mod choice;
 mod clock;
 #[cfg(windows)]
@@ -27,16 +26,13 @@ mod d3d;
 mod driver;
 #[cfg(target_os = "linux")]
 #[path = "udev.rs"]
-#[allow(dead_code)] // the app uses it from Task 7
 mod driver;
 #[cfg(windows)]
 mod encoder;
-#[cfg(windows)]
 mod engine;
 mod fit;
 #[cfg(target_os = "linux")]
 mod gl;
-#[cfg(windows)]
 mod gui;
 #[cfg(windows)]
 mod libusb0;
@@ -49,13 +45,11 @@ mod nvenc;
 mod portal;
 #[cfg(target_os = "linux")]
 mod pw_capture;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
 #[cfg(windows)]
 mod sources;
 mod stream;
 mod usb;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod view;
 #[cfg(windows)]
 mod win_path;
@@ -81,14 +75,14 @@ fn fail(msg: &str) -> ! {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        if let Err(e) = gui::run() {
+            fail(&e);
+        }
+        return;
+    }
     #[cfg(windows)]
     {
-        if args.is_empty() {
-            if let Err(e) = gui::run() {
-                fail(&e);
-            }
-            return;
-        }
         // a window-subsystem program has no console: borrow the terminal's for the command-line modes, but
         // only when output isn't already going somewhere (a pipe or file): attaching then broke the pipe
         use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};

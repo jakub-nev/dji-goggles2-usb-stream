@@ -43,8 +43,13 @@ pub struct Status {
     pub encoder: String,
     /// Frames dropped in the last second as too big for the goggles.
     pub oversize: u32,
-    /// The source went away for good (Linux: the window closed, or sharing stopped); the run ended.
+    /// Linux: nothing is shared any more (the window closed, sharing was stopped, or the pick failed);
+    /// the pilot has to ask again.
     pub closed: bool,
+    /// Linux: the desktop was asked what to show and hasn't answered yet.
+    pub asking: bool,
+    /// Linux: what was picked last, with its newest token, for the settings.
+    pub picked: Option<crate::choice::Choice>,
 }
 
 /// When a frame path's newest frame was handed to us, on `clock::now_100ns`.
@@ -256,7 +261,11 @@ pub fn run_path(path: &mut dyn FramePath, what: String, o: &Options, ctrl: &Cont
     let mut flow = FlowControl::new(Duration::from_secs(1));
     let trace = o.trace.as_deref().map(trace_writer).transpose()?;
     out!("sending {what} at {} fps, {} kbit/s to the goggles over USB (Ctrl+C stops)", o.fps, o.kbps);
-    *ctrl.status.lock().unwrap() = Status { source: Some(what.clone()), encoder: encoder_name, ..Status::default() };
+    {
+        let mut st = ctrl.status.lock().unwrap();
+        let (asking, picked) = (st.asking, st.picked.take()); // the engine's, not this run's
+        *st = Status { source: Some(what.clone()), encoder: encoder_name, asking, picked, ..Status::default() };
+    }
 
     let period = Duration::from_secs_f64(1.0 / o.fps as f64);
     let start = Instant::now();
