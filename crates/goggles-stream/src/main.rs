@@ -32,8 +32,10 @@ mod driver;
 mod encoder;
 #[cfg(windows)]
 mod engine;
-#[cfg_attr(not(windows), allow(dead_code))] // Linux uses it from Task 4 (gl.rs)
 mod fit;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)] // LinuxPath uses it from Task 6
+mod gl;
 #[cfg(windows)]
 mod gui;
 #[cfg(windows)]

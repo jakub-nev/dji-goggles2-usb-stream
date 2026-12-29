@@ -49,5 +49,9 @@ windows = { version = "0.101", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+glow = "0.17" # the version eframe uses
+khronos-egl = { version = "6", features = ["dynamic"] }
+
 [build-dependencies]
 embed-resource = "3"
