@@ -214,6 +214,7 @@ impl Gl {
     }
 
     /// One RGBA pixel of the output, counted from the top left.
+    #[cfg(test)]
     pub fn read_output(&self, x: u32, y: u32) -> [u8; 4] {
         let mut px = [0; 4];
         unsafe {

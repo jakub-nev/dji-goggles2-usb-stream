@@ -1,4 +1,4 @@
-"""Writes goggles-stream.ico: the app's icon (a green disc, a darker ring, a white "play" triangle).
+"""Writes goggles-stream.ico (Windows) and goggles2stream.png (Linux): the app's icon (a green disc, a darker ring, a white "play" triangle).
 
 Python standard library only. Run from this folder: python make_icon.py
 The window's own icon (gui.rs, icon_rgba) draws the same shape.
@@ -64,3 +64,5 @@ def ico(sizes=SIZES) -> bytes:
 if __name__ == '__main__':
     with open('goggles-stream.ico', 'wb') as f:
         f.write(ico())
+    with open('goggles2stream.png', 'wb') as f:
+        f.write(png(256))

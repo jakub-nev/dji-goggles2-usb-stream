@@ -13,6 +13,20 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+// PipeWire 1.2's explicit sync, written out: the AppImage is built on Ubuntu 24.04, whose headers are 1.0.
+const META_SYNC_TIMELINE: u32 = 9; // SPA_META_SyncTimeline
+const BUFFERS_META_TYPE: u32 = 7; // SPA_PARAM_BUFFERS_metaType
+const UNSCHEDULED_RELEASE: u32 = 1; // SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE
+
+/// spa_meta_sync_timeline
+#[repr(C)]
+struct SyncTimeline {
+    flags: u32,
+    padding: u32,
+    acquire_point: u64,
+    release_point: u64,
+}
+
 /// Whether a buffer carries a picture: GNOME also sends empty ones (OBS skips the same two kinds).
 pub fn usable(chunk_size: u32, chunk_flags: i32) -> bool {
     chunk_size != 0 && chunk_flags & spa_sys::SPA_CHUNK_FLAG_CORRUPTED as i32 == 0
@@ -108,8 +122,8 @@ impl Buffer {
     }
 
     /// The sync points, with the fds of their syncobjs: the last two datas, acquire then release.
-    fn sync(&self) -> Option<(*mut spa_sys::spa_meta_sync_timeline, RawFd, RawFd)> {
-        let meta = self.meta(spa_sys::SPA_META_SyncTimeline)?;
+    fn sync(&self) -> Option<(*mut SyncTimeline, RawFd, RawFd)> {
+        let meta = self.meta(META_SYNC_TIMELINE)?;
         match self.datas() {
             [_, .., acquire, release] => Some((meta, acquire.fd as RawFd, release.fd as RawFd)),
             _ => None,
@@ -138,7 +152,7 @@ impl Buffer {
         if let Some((m, _, fd)) = self.sync() {
             let m = unsafe { &mut *m };
             if m.release_point != 0 {
-                m.flags &= !spa_sys::SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE; // we signal it ourselves
+                m.flags &= !UNSCHEDULED_RELEASE; // we signal it ourselves
                 if let Err(e) = drm.signal(fd, m.release_point) {
                     out!("{e}");
                 }
@@ -216,9 +230,9 @@ fn buffer_params(dmabuf: bool) -> Vec<Vec<u8>> {
         ];
         if sync {
             properties.push(Property {
-                key: spa_sys::SPA_PARAM_BUFFERS_metaType,
+                key: BUFFERS_META_TYPE,
                 flags: PropertyFlags::MANDATORY,
-                value: Value::Int(1 << spa_sys::SPA_META_SyncTimeline),
+                value: Value::Int(1 << META_SYNC_TIMELINE),
             });
         }
         let (type_, id) = (SpaTypes::ObjectParamBuffers.as_raw(), spa::param::ParamType::Buffers.as_raw());
@@ -234,7 +248,7 @@ fn buffer_params(dmabuf: bool) -> Vec<Vec<u8>> {
         return vec![buffers(1, (1 << spa_sys::SPA_DATA_MemFd) | (1 << spa_sys::SPA_DATA_MemPtr), false), crop];
     }
     let dma = 1 << spa_sys::SPA_DATA_DmaBuf;
-    let sync = meta(spa_sys::SPA_META_SyncTimeline, size_of::<spa_sys::spa_meta_sync_timeline>());
+    let sync = meta(META_SYNC_TIMELINE, size_of::<SyncTimeline>());
     vec![buffers(3, dma, true), buffers(1, dma, false), sync, crop]
 }
 

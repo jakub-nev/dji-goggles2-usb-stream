@@ -125,6 +125,7 @@ impl Engine {
         self.ctrl.status.lock().unwrap().clone()
     }
 
+    #[cfg(test)]
     pub fn stop(mut self) {
         self.halt();
     }

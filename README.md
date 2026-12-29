@@ -24,7 +24,32 @@ The same program has command-line modes for developers, listed at the top of `cr
 
 Building: `cargo build --release -p goggles-stream`, then `ISCC /DAppVersion=0.4.0 installer\goggles2stream.iss` (Inno Setup 6) for the installer.
 
-## Linux (Python reference)
+## Linux: Goggles 2 Stream
+
+1. Download `Goggles2Stream-<version>-x86_64.AppImage` from [Releases](https://github.com/jakub-nev/dji-goggles2-usb-stream/releases/latest) and make it executable: right-click it, **Properties**, **Executable as Program** (or `chmod +x`). Then double-click it. There is nothing to install.
+2. Turn the goggles on and connect them with a USB-A (PC) to USB-C (goggles) **data** cable. On the goggles, open **More > DJI Virtual Flight**.
+3. If the app says **USB access needed**, click **Set up** and enter your password. This happens once: it adds a udev rule that lets the logged-in user open the goggles.
+4. Click **Change** and pick your simulator's window or a whole screen in GNOME's dialog. The app remembers it: the next time it starts streaming by itself, without the dialog, if the window is open.
+
+The app asks GNOME what to show only when it starts and when you click **Change** or **Start**, never by itself. If you close the simulator, open it again and click **Start**. **Advanced** has the same settings as on Windows.
+
+Requirements:
+
+- GNOME on Wayland (tested on Ubuntu 26.04). KDE is untested.
+- A distribution with glibc 2.39 or newer, such as Ubuntu 24.04, Debian 13 or Fedora 40, and PipeWire.
+- An NVIDIA graphics card with NVIDIA's own driver (tested on an RTX 3080 with driver 580). AMD and Intel aren't supported on Linux yet.
+- DJI Goggles 2.
+
+GNOME shares a single window at up to 60 frames per second. For more, up to 100, pick the whole screen the simulator runs on.
+
+If something doesn't work, open an issue and attach `~/.config/goggles2stream/log.txt`.
+
+Building: install `libpipewire-0.3-dev`, `libclang-dev` and `pkg-config`, then run `cargo build --release -p goggles-stream`. `packaging/linux/build-appimage.sh` makes the AppImage; it needs [appimagetool](https://github.com/AppImage/appimagetool). `goggles-stream --pick` streams without the app window.
+
+## Linux (Python reference, for developers)
+
+The first version of the sender. It has more delay than the app, and stays here as a readable reference for the protocol.
+
 
 1. Turn the goggles on and connect them with a USB-A (PC) to USB-C (goggles) **data** cable. On the goggles, open **More > DJI Virtual Flight**.
 2. Run:
@@ -43,7 +68,7 @@ Other options:
 - `--fps 60` is for screens bigger than 1080p.
 - `--source test` sends a test pattern.
 
-### Requirements (Linux)
+### Requirements (Python reference)
 
 - Linux with GNOME on Wayland. Capture goes through the ScreenCast portal and PipeWire.
 - An NVIDIA GPU with GStreamer's `nvh264enc`.
@@ -62,7 +87,7 @@ No. This uses the goggles' USB-C port in **DJI Virtual Flight** mode, which norm
 No. Only the goggles, a USB-A to USB-C data cable and the PC.
 
 **What is the delay?**
-The Windows app adds about 10 ms on the PC; its window shows the current value as "PC delay". The goggles' own display delay comes on top and hasn't been measured.
+The app adds about 10 ms on the PC on Windows and about 5 ms on Linux; its window shows the current value as "PC delay". The goggles' own display delay comes on top and hasn't been measured.
 
 **Does it work with DJI Goggles 3, Goggles Integra or other goggles?**
 Only DJI Goggles 2 is tested. Others are untested: please report how it goes in an issue.
@@ -75,7 +100,7 @@ Not supported.
 
 ## How it works
 
-- `crates/goggles/` is the protocol in Rust: DUML, the video packets, the goggles session and flow control. `crates/goggles-stream/` is the Windows app: Windows Graphics Capture, GPU scaling and NVENC, WinUSB.
+- `crates/goggles/` is the protocol in Rust: DUML, the video packets, the goggles session and flow control. `crates/goggles-stream/` is the app. On Windows: Windows Graphics Capture, GPU scaling and NVENC, WinUSB. On Linux: the ScreenCast portal, PipeWire DMA-BUFs with explicit sync, OpenGL scaling and NVENC.
 - `src/pc_sender/` captures the screen or a window, encodes it to H.264 (Baseline, NVENC), and sends it to the goggles.
 - `src/pc_sender/usb_link.py` speaks to interface 4 of the goggles (`2ca3:0020`): the DUML handshake, heartbeats, and the video packets.
 - `work/PROTOCOL.md` holds the protocol notes. `work/NOTES.md` is the full research log, with every experiment and its evidence.

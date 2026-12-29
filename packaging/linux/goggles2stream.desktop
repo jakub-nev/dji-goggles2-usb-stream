@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Goggles 2 Stream
+Comment=Your simulator or screen in DJI Goggles 2 over USB
+Exec=goggles-stream
+Icon=goggles2stream
+StartupWMClass=goggles2stream
+Categories=Game;Utility;
