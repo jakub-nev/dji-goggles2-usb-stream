@@ -1,7 +1,7 @@
 //! The Linux frame path: PipeWire capture -> GL scale to 1920x1080 -> NVENC, all on the GPU.
 use crate::gl::{Gl, XRGB8888};
 use crate::nvenc::{Encoder, EncoderSettings};
-use crate::portal::Picked;
+use crate::portal::{Ended, Picked};
 use crate::pw_capture::{Capture, FrameData};
 use crate::stream::{FramePath, FrameTimes};
 use std::time::Duration;
@@ -15,6 +15,7 @@ pub struct LinuxPath {
     encoder: Encoder,
     capture: Capture,
     gl: Gl,
+    ended: Ended,
     window: bool,
     fill: bool,
     bad: u32,
@@ -25,7 +26,7 @@ impl LinuxPath {
         let gl = Gl::new()?;
         let encoder = Encoder::new_gl(s)?;
         let capture = Capture::start(picked.remote()?, picked.node, &gl.modifiers(XRGB8888))?;
-        Ok(LinuxPath { encoder, capture, gl, window: picked.window, fill, bad: 0 })
+        Ok(LinuxPath { encoder, capture, gl, ended: picked.ended.clone(), window: picked.window, fill, bad: 0 })
     }
 }
 
@@ -73,7 +74,8 @@ impl FramePath for LinuxPath {
     }
 
     fn gone(&self) -> Option<String> {
-        self.capture.gone().map(|why| format!("{} ({why})", if self.window { "The window was closed" } else { "Screen sharing ended" }))
+        let why = self.capture.gone().or_else(|| self.ended.check().then(|| "the desktop ended it".into()));
+        why.map(|why| format!("{} ({why})", if self.window { "The window was closed" } else { "Screen sharing ended" }))
     }
 }
 

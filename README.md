@@ -35,8 +35,7 @@ The app asks GNOME what to show only when it starts and when you click **Change*
 
 Requirements:
 
-- GNOME on Wayland (tested on Ubuntu 26.04). KDE is untested.
-- A distribution with glibc 2.39 or newer, such as Ubuntu 24.04, Debian 13 or Fedora 40, and PipeWire.
+- GNOME 47 or newer on Wayland, for example Ubuntu 25.04 or newer, Debian 13 or Fedora 41. Tested on Ubuntu 26.04 only. KDE is untested.
 - An NVIDIA graphics card with NVIDIA's own driver (tested on an RTX 3080 with driver 580). AMD and Intel aren't supported on Linux yet.
 - DJI Goggles 2.
 

@@ -1098,6 +1098,7 @@ dependencies = [
  "drm",
  "eframe",
  "embed-resource",
+ "futures-core",
  "glow",
  "goggles",
  "khronos-egl",

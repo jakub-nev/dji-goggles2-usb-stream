@@ -110,6 +110,16 @@ impl Engine {
         self.ctrl.restart.store(true, Ordering::SeqCst);
     }
 
+    /// New picture settings: what is shown goes on with them. Never asks the desktop, so a slider can't bring
+    /// its dialog up; with nothing shared they wait for the next pick or Start.
+    pub fn settings(&self, fps: u32, kbps: u32, fill: bool) {
+        {
+            let mut p = self.params.lock().unwrap();
+            (p.fps, p.kbps, p.fill) = (fps, kbps, fill);
+        }
+        self.ctrl.restart.store(true, Ordering::SeqCst);
+    }
+
     /// Change: the desktop's dialog. What was picked arrives in `Status.picked` and is streamed; until then,
     /// and after a cancel, the current source goes on.
     #[cfg(target_os = "linux")]
@@ -230,11 +240,13 @@ fn run(open: Opener, mut src: LinuxSource, c: &Control, params: &Mutex<Params>) 
             let r = (src.make_path)(picked, EncoderSettings { fps: p.fps, kbps: p.kbps }, p.fill)
                 .and_then(|mut path| stream::run_path(&mut *path, picked.label().into(), &o, c, &mut session));
             let mut st = c.status.lock().unwrap();
-            ended = st.closed;
             if let Err(e) = r {
-                st.error = Some(e);
-                again = Some(Instant::now() + Duration::from_secs(1));
+                // a share that has ended can't be tried again
+                st.closed |= picked.ended.check();
+                st.error = Some(e).filter(|_| !st.closed);
+                again = Some(Instant::now() + Duration::from_secs(1)).filter(|_| !st.closed);
             }
+            ended = st.closed;
         }
         if ended {
             shared = None; // it can't come back: only the pilot asks for it again
@@ -359,6 +371,7 @@ mod tests {
 #[cfg(all(test, target_os = "linux"))]
 mod linux_tests {
     use super::*;
+    use crate::portal::Ended;
     use crate::stream::FrameTimes;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
@@ -387,14 +400,17 @@ mod linux_tests {
     #[derive(Clone, Default)]
     struct Fake {
         picks: Arc<Mutex<Vec<Option<String>>>>,
-        paths: Arc<AtomicUsize>,
+        /// The settings of every path made: fps and Fill.
+        paths: Arc<Mutex<Vec<(u32, bool)>>>,
         gone: Arc<AtomicBool>,
+        /// No path can be made.
+        broken: Arc<AtomicBool>,
         opens: Arc<AtomicUsize>,
     }
 
     impl Fake {
         fn start(&self, choice: Option<Choice>, pick: impl Fn(usize) -> Result<Picked, String> + Send + Sync + 'static) -> Engine {
-            let (picks, paths, gone, opens) = (self.picks.clone(), self.paths.clone(), self.gone.clone(), self.opens.clone());
+            let (picks, paths, gone, broken, opens) = (self.picks.clone(), self.paths.clone(), self.gone.clone(), self.broken.clone(), self.opens.clone());
             let src = LinuxSource {
                 pick: Arc::new(move |token| {
                     let n = {
@@ -404,8 +420,11 @@ mod linux_tests {
                     };
                     pick(n)
                 }),
-                make_path: Box::new(move |_, _, _| {
-                    paths.fetch_add(1, Ordering::SeqCst);
+                make_path: Box::new(move |_, s, fill| {
+                    paths.lock().unwrap().push((s.fps, fill));
+                    if broken.load(Ordering::SeqCst) {
+                        return Err("no picture".into());
+                    }
                     Ok(Box::new(FakePath(gone.clone())))
                 }),
             };
@@ -419,7 +438,7 @@ mod linux_tests {
             self.picks.lock().unwrap().len()
         }
         fn paths(&self) -> usize {
-            self.paths.load(Ordering::SeqCst)
+            self.paths.lock().unwrap().len()
         }
     }
 
@@ -451,7 +470,7 @@ mod linux_tests {
         let f = Fake::default();
         let e = f.start(None, |_| Err("must not be asked".into()));
         wait("goggles status", || !e.status().goggles.is_empty());
-        e.update(None, 60, 20_000, true);
+        e.settings(60, 20_000, true);
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!((f.picks(), f.opens.load(Ordering::SeqCst)), (0, 1));
     }
@@ -479,10 +498,64 @@ mod linux_tests {
         let f = Fake::default();
         let e = f.start(saved("t1"), |_| Ok(Picked::fake(true, "t2")));
         wait("first path", || f.paths() == 1);
-        e.update(e.status().picked, 60, 20_000, true);
+        e.settings(60, 20_000, true);
         wait("second path", || f.paths() == 2);
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!((f.picks(), f.paths(), f.opens.load(Ordering::SeqCst)), (1, 2, 1));
+    }
+
+    #[test]
+    fn settings_changed_while_nothing_is_shared_wait_for_the_next_pick() {
+        let f = Fake::default();
+        let e = f.start(saved("t1"), |n| if n == 1 { Err("nothing picked".into()) } else { Ok(Picked::fake(true, "t2")) });
+        wait("cancelled", || e.status().closed);
+        e.settings(60, 20_000, true);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!((f.picks(), e.status().closed), (1, true), "a slider must not open the portal");
+        e.pick();
+        wait("streaming", || f.paths() == 1);
+        assert_eq!(*f.paths.lock().unwrap(), [(60, true)]);
+    }
+
+    #[test]
+    fn settings_changed_during_the_first_dialog_keep_the_pick() {
+        let f = Fake::default();
+        let e = f.start(None, |_| {
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(Picked::fake(true, "t2"))
+        });
+        e.pick();
+        wait("asked", || f.picks() == 1);
+        e.settings(60, 20_000, true);
+        wait("streaming", || f.paths() == 1);
+        assert_eq!((f.picks(), f.paths.lock().unwrap()[0]), (1, (60, true)));
+    }
+
+    #[test]
+    fn a_run_that_fails_because_the_share_ended_offers_start() {
+        // the window closed before its first picture: retrying every second would never bring it back
+        let f = Fake::default();
+        f.broken.store(true, Ordering::SeqCst);
+        let e = f.start(saved("t1"), |_| {
+            let mut picked = Picked::fake(true, "t2");
+            picked.ended = Ended::new(|| true);
+            Ok(picked)
+        });
+        wait("closed", || e.status().closed);
+        std::thread::sleep(Duration::from_millis(1300));
+        let s = e.status();
+        assert_eq!((f.picks(), s.closed, s.error, s.source), (1, true, None, None));
+    }
+
+    #[test]
+    fn a_closed_source_clears_the_no_picture_hint() {
+        // the hint would stand where the window says that the source was closed
+        let f = Fake::default();
+        let e = f.start(saved("t1"), |_| Ok(Picked::fake(true, "t2")));
+        wait("the hint", || e.status().error.is_some());
+        f.gone.store(true, Ordering::SeqCst);
+        wait("closed", || e.status().closed);
+        assert_eq!(e.status().error, None);
     }
 
     #[test]

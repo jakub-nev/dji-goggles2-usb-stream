@@ -16,14 +16,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libpipewire-0.3-dev libclang-dev libegl-dev pkg-config desktop-file-utils
-          curl -sSfL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
-          chmod +x /tmp/appimagetool
+      - name: Get appimagetool and the runtime that goes into the AppImage
+        working-directory: /tmp
+        run: |
+          curl -sSfL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -sSfL -o runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          sha256sum -c <<'SUMS'
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime
+          SUMS
+          chmod +x appimagetool
       - name: Test the protocol
         run: cargo test --locked -p goggles # goggles-stream's tests need an NVIDIA card
       - name: Build
         run: packaging/linux/build-appimage.sh
         env:
           APPIMAGETOOL: /tmp/appimagetool
+          APPIMAGE_RUNTIME: /tmp/runtime
           APPIMAGE_EXTRACT_AND_RUN: 1 # the runner has no FUSE
       - uses: actions/upload-artifact@v4
         with:

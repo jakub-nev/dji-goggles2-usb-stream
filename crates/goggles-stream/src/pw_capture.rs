@@ -274,6 +274,17 @@ struct State {
     gone: Option<String>,
 }
 
+fn properties() -> pw::properties::PropertiesBox {
+    pw::properties::properties! {
+        *pw::keys::MEDIA_TYPE => "Video",
+        *pw::keys::MEDIA_CATEGORY => "Capture",
+        *pw::keys::MEDIA_ROLE => "Screen",
+        // when the source goes away, end with an error: the session manager would keep the stream waiting,
+        // or link it to a camera
+        "node.dont-fallback" => "true",
+    }
+}
+
 pub struct Capture {
     _listener: StreamListener<()>, // before the stream it listens to
     stream: StreamRc,
@@ -292,12 +303,7 @@ impl Capture {
         let main_loop = pw::main_loop::MainLoopRc::new(None).map_err(failed)?;
         let context = pw::context::ContextRc::new(&main_loop, None).map_err(failed)?;
         let core = context.connect_fd_rc(fd, None).map_err(failed)?;
-        let properties = pw::properties::properties! {
-            *pw::keys::MEDIA_TYPE => "Video",
-            *pw::keys::MEDIA_CATEGORY => "Capture",
-            *pw::keys::MEDIA_ROLE => "Screen",
-        };
-        let stream = StreamRc::new(core, "goggles-stream", properties).map_err(failed)?;
+        let stream = StreamRc::new(core, "goggles-stream", properties()).map_err(failed)?;
 
         // no callback may hold the state while it calls into PipeWire, which can call back at once
         let (on_state, on_format, on_frame, on_remove) = (state.clone(), state.clone(), state.clone(), state.clone());
@@ -438,6 +444,13 @@ impl Drop for Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_window_ends_the_stream_instead_of_waiting_for_another_source() {
+        // without this the session manager only pauses the stream, or links it to a camera (measured 2026-12-29)
+        pw::init();
+        assert_eq!(properties().get("node.dont-fallback"), Some("true"));
+    }
 
     #[test]
     fn empty_and_corrupted_buffers_are_skipped() {

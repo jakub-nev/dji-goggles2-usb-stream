@@ -309,7 +309,8 @@ pub fn run_path(path: &mut dyn FramePath, what: String, o: &Options, ctrl: &Cont
         }
         if let Some(why) = path.gone() {
             out!("{why}");
-            ctrl.status.lock().unwrap().closed = true;
+            let mut st = ctrl.status.lock().unwrap();
+            (st.closed, st.error) = (true, None);
             return Ok(());
         }
         let now = Instant::now();

@@ -159,12 +159,6 @@ fn icon_rgba(size: u32) -> Vec<u8> {
     px
 }
 
-/// Whether new settings go to the engine now. With nothing shared (Linux: the window closed) they only wait
-/// for Start: asking the desktop again could bring its dialog up while the pilot moves a slider.
-fn settings_restart(status: &Status) -> bool {
-    !status.closed
-}
-
 struct App {
     settings: Settings,
     engine: Option<Engine>,
@@ -395,8 +389,8 @@ impl eframe::App for App {
                 let done = |r: &egui::Response| r.drag_stopped() || (r.changed() && !r.dragged());
                 if done(&fps) || done(&q) || self.settings.fill != fill_before {
                     self.save();
-                    if settings_restart(&status) {
-                        self.start();
+                    if let Some(e) = &self.engine {
+                        e.settings(self.settings.fps, self.settings.kbps_to_use(), self.settings.fill);
                     }
                 }
             }
@@ -484,13 +478,6 @@ mod tests {
         let t = local_time();
         let parts: Vec<u32> = t.split(':').map(|p| p.parse().unwrap()).collect();
         assert!(t.len() == 8 && parts.len() == 3 && parts[0] < 24 && parts[1] < 60 && parts[2] < 61, "{t}");
-    }
-
-    #[test]
-    fn new_settings_wait_for_start_when_nothing_is_shared() {
-        // moving a slider after the window closed must not bring the desktop's dialog up
-        let closed = Status { closed: true, ..Status::default() };
-        assert!(!settings_restart(&closed) && settings_restart(&Status::default()));
     }
 
     #[test]

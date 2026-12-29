@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds target/appimage/Goggles2Stream-<version>-x86_64.AppImage.
-# Needs appimagetool on the PATH, or its path in $APPIMAGETOOL. No libraries are bundled: PipeWire, EGL, GL,
+# Needs appimagetool on the PATH, or its path in $APPIMAGETOOL. It downloads the AppImage runtime, unless
+# $APPIMAGE_RUNTIME is the path of one. No libraries are bundled: PipeWire, EGL, GL,
 # Wayland/X11 and the NVIDIA driver come from the user's system.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -14,4 +15,4 @@ install -m 755 target/release/goggles-stream "$app/usr/bin/"
 strip "$app/usr/bin/goggles-stream"
 cp packaging/linux/goggles2stream.desktop crates/goggles-stream/assets/goggles2stream.png LICENSE "$app/"
 ln -s usr/bin/goggles-stream "$app/AppRun"
-ARCH=x86_64 "${APPIMAGETOOL:-appimagetool}" "$app" "$out/Goggles2Stream-$version-x86_64.AppImage"
+ARCH=x86_64 "${APPIMAGETOOL:-appimagetool}" ${APPIMAGE_RUNTIME:+--runtime-file "$APPIMAGE_RUNTIME"} "$app" "$out/Goggles2Stream-$version-x86_64.AppImage"
