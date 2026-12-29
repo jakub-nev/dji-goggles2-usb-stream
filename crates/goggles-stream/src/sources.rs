@@ -1,5 +1,6 @@
 //! What can be shown: monitors and app windows, and finding the pilot's choice again later.
 use crate::capture::{Source, monitor, window_title};
+pub use crate::choice::Choice;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
@@ -10,13 +11,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
-
-/// The pilot's pick, as saved: a monitor by number, or a window by program and title.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Choice {
-    Monitor(usize),
-    Window { exe: String, title: String },
-}
 
 /// Something showable right now.
 #[derive(Clone, Debug)]
@@ -37,6 +31,7 @@ pub fn resolve<'a>(choice: &Choice, entries: &'a [Entry]) -> Option<&'a Entry> {
             let titled = |e: &&Entry| matches!(&e.choice, Choice::Window { title: t, .. } if t.to_lowercase().contains(&title));
             entries.iter().filter(same_exe).find(titled).or_else(|| entries.iter().find(same_exe))
         }
+        Choice::Picked { .. } => None, // Linux only
     }
 }
 

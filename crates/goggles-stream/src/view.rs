@@ -1,6 +1,6 @@
 //! What the app window says, as plain data: tested without a window.
 use crate::driver::DriverState;
-use crate::sources::Choice;
+use crate::choice::Choice;
 use crate::stream::Status;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,13 +37,19 @@ pub fn name(choice: &Choice) -> String {
         Choice::Monitor(n) => format!("Whole screen {}", n + 1),
         Choice::Window { exe, title } if title.is_empty() => exe.trim_end_matches(".exe").to_string(),
         Choice::Window { title, .. } => title.clone(),
+        Choice::Picked { window: true, .. } => "a window".into(), // the portal gives no title
+        Choice::Picked { window: false, .. } => "Whole screen".into(),
     }
 }
 
 /// The window's four lines: goggles, what is shown, streaming, and Stop/Start.
 pub fn lines(status: &Status, driver: &DriverState, choice: Option<&Choice>, running: bool) -> Vec<Line> {
     let goggles = match driver {
+        #[cfg(target_os = "linux")]
+        DriverState::NoAccess => line(Dot::Red, "USB access needed for the goggles", Some(Button::SetUpDriver)),
+        #[cfg(windows)]
         DriverState::NoDriver | DriverState::WinUsbNoGuid => line(Dot::Red, "USB driver needed for the goggles", Some(Button::SetUpDriver)),
+        #[cfg(windows)]
         DriverState::Other(s) => line(Dot::Red, format!("The goggles' USB interface uses another driver ({s})"), None),
         _ if status.ready => line(Dot::Green, "Goggles 2 connected · Virtual Flight", None),
         _ if status.goggles.contains("open More > DJI Virtual Flight") => {
@@ -62,9 +68,15 @@ pub fn lines(status: &Status, driver: &DriverState, choice: Option<&Choice>, run
         }
         _ => line(Dot::Grey, "Plug in the goggles (USB-A to USB-C cable)", None),
     };
+    // a run that ended with its source waits for Start: only the pilot may bring the picker back (Linux)
+    let running = running && !status.closed;
     let shown = match (&status.source, choice) {
+        (_, Some(Choice::Picked { window, .. })) if status.closed => {
+            let text = if *window { "The window was closed: click Start when it's back, or Change" } else { "Screen sharing ended: click Start, or Change" };
+            line(Dot::None, text, Some(Button::ChangeSource))
+        }
         (Some(label), _) => line(Dot::None, format!("Showing: {label}"), Some(Button::ChangeSource)),
-        (None, Some(c)) if running => line(Dot::None, format!("{} isn't running: start it, or Change", name(c)), Some(Button::ChangeSource)),
+        (None, Some(c)) if running && !matches!(c, Choice::Picked { .. }) => line(Dot::None, format!("{} isn't running: start it, or Change", name(c)), Some(Button::ChangeSource)),
         (None, Some(c)) => line(Dot::None, format!("Showing: {}", name(c)), Some(Button::ChangeSource)),
         (None, None) => line(Dot::None, "Pick what to show", Some(Button::ChangeSource)),
     };
@@ -88,9 +100,11 @@ pub fn lines(status: &Status, driver: &DriverState, choice: Option<&Choice>, run
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::DriverState;
-    use crate::sources::Choice;
-    use crate::stream::Status;
+
+    #[cfg(windows)]
+    const READY: DriverState = DriverState::WinUsb;
+    #[cfg(target_os = "linux")]
+    const READY: DriverState = DriverState::Ready;
 
     fn line(dot: Dot, text: &str, button: Option<Button>) -> Line {
         Line { dot, text: text.into(), button }
@@ -110,7 +124,7 @@ mod tests {
     #[test]
     fn lines_when_not_in_virtual_flight() {
         let s = Status { goggles: "goggles answer but are not in Virtual Flight: open More > DJI Virtual Flight".into(), ..Status::default() };
-        let l = lines(&s, &DriverState::WinUsb, None, true);
+        let l = lines(&s, &READY, None, true);
         assert_eq!(l[0], line(Dot::Yellow, "Goggles 2 connected · open More > DJI Virtual Flight", None));
     }
 
@@ -129,7 +143,7 @@ mod tests {
         };
         let sim = Choice::Window { exe: "Liftoff.exe".into(), title: "Liftoff".into() };
         assert_eq!(
-            lines(&s, &DriverState::WinUsb, Some(&sim), true),
+            lines(&s, &READY, Some(&sim), true),
             vec![
                 line(Dot::Green, "Goggles 2 connected · Virtual Flight", None),
                 line(Dot::None, "Showing: Liftoff — Liftoff.exe", Some(Button::ChangeSource)),
@@ -139,6 +153,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn lines_when_driver_missing() {
         let s = Status { ready: true, ..Status::default() };
@@ -147,14 +162,41 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lines_when_usb_access_is_needed() {
+        let l = lines(&Status::default(), &DriverState::NoAccess, None, true);
+        assert_eq!(l[0], line(Dot::Red, "USB access needed for the goggles", Some(Button::SetUpDriver)));
+    }
+
+    #[test]
+    fn lines_when_the_window_closed() {
+        let w = Choice::Picked { window: true, token: "t".into() };
+        let l = lines(&Status { closed: true, ..Status::default() }, &READY, Some(&w), true);
+        assert_eq!(l[1], line(Dot::None, "The window was closed: click Start when it's back, or Change", Some(Button::ChangeSource)));
+        assert_eq!(l[2], line(Dot::Grey, "Stopped", None));
+        assert_eq!(l[3], line(Dot::None, "", Some(Button::Start)));
+        let m = Choice::Picked { window: false, token: "t".into() };
+        let l = lines(&Status { closed: true, ..Status::default() }, &READY, Some(&m), true);
+        assert_eq!(l[1].text, "Screen sharing ended: click Start, or Change");
+    }
+
+    #[test]
+    fn a_portal_pick_is_shown_while_it_connects() {
+        // Linux can't tell "not running" before the portal answers: no "isn't running" line
+        let w = Choice::Picked { window: true, token: "t".into() };
+        assert_eq!(lines(&Status::default(), &READY, Some(&w), true)[1].text, "Showing: a window");
+    }
+
     #[test]
     fn lines_when_the_goggles_refuse() {
         // the only refusal seen (status d6) cleared only with a replug: say so, don't say "waiting"
         let s = Status { goggles: "simulator mode refused, status d6".into(), ..Status::default() };
-        let l = lines(&s, &DriverState::WinUsb, None, true);
+        let l = lines(&s, &READY, None, true);
         assert_eq!(l[0], line(Dot::Red, "Goggles 2 refused the stream: unplug them and plug them back in", None));
     }
 
+    #[cfg(windows)]
     #[test]
     fn lines_with_djis_driver() {
         // DJI Assistant's driver is used as it is: the goggles line follows the session
@@ -166,9 +208,9 @@ mod tests {
     #[test]
     fn lines_when_the_simulator_isnt_running() {
         let sim = Choice::Window { exe: "Liftoff.exe".into(), title: "Liftoff".into() };
-        let l = lines(&Status::default(), &DriverState::WinUsb, Some(&sim), true);
+        let l = lines(&Status::default(), &READY, Some(&sim), true);
         assert_eq!(l[1], line(Dot::None, "Liftoff isn't running: start it, or Change", Some(Button::ChangeSource)));
-        let stopped = lines(&Status::default(), &DriverState::WinUsb, Some(&sim), false);
+        let stopped = lines(&Status::default(), &READY, Some(&sim), false);
         assert_eq!(stopped[3], line(Dot::None, "", Some(Button::Start)));
     }
 }

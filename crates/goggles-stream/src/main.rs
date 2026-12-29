@@ -15,6 +15,8 @@ macro_rules! out {
 
 #[cfg(windows)]
 mod capture;
+#[cfg_attr(not(windows), allow(dead_code))] // the Linux app uses choice, settings and view from Task 7
+mod choice;
 mod clock;
 #[cfg(windows)]
 mod convert;
@@ -40,14 +42,14 @@ mod libusb0;
 mod mf;
 #[cfg(windows)]
 mod nvenc;
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
 #[cfg(windows)]
 mod sources;
 #[cfg_attr(not(windows), allow(dead_code))] // Linux uses it from Task 6 (LinuxPath)
 mod stream;
 mod usb;
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod view;
 #[cfg(windows)]
 mod win_path;
