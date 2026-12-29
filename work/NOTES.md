@@ -626,4 +626,6 @@ Plan `docs/superpowers/plans/2026-12-06-linux-part2-app.md`, branch `linux-app`.
 - **Closing the shared window:** the app said "The window was closed" and nothing opened by itself in the 37 s until Start, which streamed again. This needs `node.dont-fallback=true` on the PipeWire stream. Without it the session manager only pauses the stream, so the last picture stays frozen, or it links the stream to a camera (measured in a separate headless GNOME 50.1 with WirePlumber 0.5.13 and a synthetic camera). With it, the stream ends with "defined target not found". The portal session's `Closed` signal is a second source.
 - **Quit, replug, start again:** streamed by itself within about a second, without a dialog.
 - **Still screen:** GNOME sends no new frames; the app repeats the last one, ~22 fps.
+- **Set up**, with the PC's older rule moved away: "USB access needed", one password, and the session was up 3 s after the click, without a replug. The device then has `uaccess` and an ACL for the logged-in user only.
+- **Goggles unplugged mid-stream** (after 73 minutes of the same run): the app went back to waiting for them and kept running.
 - **AppImage:** built on Ubuntu 24.04 by the GitHub workflow, 5.2 MB. 22.04's PipeWire headers (0.3.48) are too old for the `pipewire` crate.
