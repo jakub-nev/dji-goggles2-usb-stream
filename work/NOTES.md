@@ -616,3 +616,14 @@ Spec `docs/superpowers/specs/2026-12-05-linux-app-design.md`, plan `docs/superpo
   3. the program not running: **GNOME shows the dialog** (the owner cancelled it, and the spike exited "nothing picked").
   So the app restores quietly at start and when the pilot clicks Start, but never by itself after the window goes away: that would pop up the dialog.
 - **Not checked:** resizing or minimising the window mid-run, unplugging mid-run, KDE.
+
+## 2026-12-29 Goggles 2 Stream on Linux: the app in the goggles
+
+Plan `docs/superpowers/plans/2026-12-06-linux-part2-app.md`, branch `linux-app`. The locally built AppImage 0.4.0 on the PC of the 2026-12-06 entry: Ubuntu 26.04, GNOME 50.1, RTX 3080, a window on the 3440×1440 monitor.
+
+- **Window, 50 minutes in one run:** no interruption, no error, no gap in the log. PC delay: median of the per-second p50 4.5 ms, worst second 11.1 ms, no growth. 33–39 fps on average: the app sends what the window draws, and GNOME caps a window at 60. Memory and open files stayed level at the end of the run (249 MB, 142; 8 buffers, each a DMA-BUF and two syncobjs).
+- **An earlier run, 285 s, with the settings changed about ten times** (30–100 fps, 11–35 Mbit/s, Fit/Fill): no dialog, 0 frames dropped, 0 too big at 35 Mbit/s (average 40 KB a frame).
+- **Closing the shared window:** the app said "The window was closed" and nothing opened by itself in the 37 s until Start, which streamed again. This needs `node.dont-fallback=true` on the PipeWire stream. Without it the session manager only pauses the stream, so the last picture stays frozen, or it links the stream to a camera (measured in a separate headless GNOME 50.1 with WirePlumber 0.5.13 and a synthetic camera). With it, the stream ends with "defined target not found". The portal session's `Closed` signal is a second source.
+- **Quit, replug, start again:** streamed by itself within about a second, without a dialog.
+- **Still screen:** GNOME sends no new frames; the app repeats the last one, ~22 fps.
+- **AppImage:** built on Ubuntu 24.04 by the GitHub workflow, 5.2 MB. 22.04's PipeWire headers (0.3.48) are too old for the `pipewire` crate.
