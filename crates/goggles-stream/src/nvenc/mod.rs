@@ -5,7 +5,7 @@ mod guids;
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, unused_imports, clippy::all)]
 mod sys;
 
-use crate::convert::{OUT_H, OUT_W};
+use crate::fit::{OUT_H, OUT_W};
 use guids::*;
 use std::ffi::c_void;
 use std::ptr::null_mut;

@@ -2,7 +2,7 @@
 //! fallback when NVENC can't open. Hardware encoders are asynchronous (they report through events); to
 //! the sender it's still one frame in, one access unit out. Each vendor honours the settings differently,
 //! so the output is checked against the goggles' stream rules instead of trusting them.
-use crate::convert::{OUT_H, OUT_W};
+use crate::fit::{OUT_H, OUT_W};
 use crate::d3d::{AdapterInfo, adapter_info};
 use crate::nvenc::EncoderSettings;
 use goggles::h264::{ParamSets, goggles_rules, is_idr_au};

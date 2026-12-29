@@ -15,6 +15,7 @@ macro_rules! out {
 
 #[cfg(windows)]
 mod capture;
+mod clock;
 #[cfg(windows)]
 mod convert;
 #[cfg(windows)]
@@ -25,6 +26,8 @@ mod driver;
 mod encoder;
 #[cfg(windows)]
 mod engine;
+#[cfg_attr(not(windows), allow(dead_code))] // Linux uses it from Task 4 (gl.rs)
+mod fit;
 #[cfg(windows)]
 mod gui;
 #[cfg(windows)]
@@ -37,11 +40,13 @@ mod nvenc;
 mod settings;
 #[cfg(windows)]
 mod sources;
-#[cfg(windows)]
+#[cfg_attr(not(windows), allow(dead_code))] // Linux uses it from Task 6 (LinuxPath)
 mod stream;
 mod usb;
 #[cfg(windows)]
 mod view;
+#[cfg(windows)]
+mod win_path;
 
 use goggles::session::Session;
 use std::time::{Duration, Instant};

@@ -1,16 +1,22 @@
-//! The sender loop: capture -> GPU convert -> NVENC -> goggles at a fixed fps tick, nothing queued.
+//! The sender loop: a frame path (capture -> GPU scale -> encoder) -> goggles at a fixed fps tick, nothing queued.
 //!
-//! One thread. A frame is encoded as soon as Windows delivers it, at most one per frame period (a faster
-//! monitor's extra frames are skipped); after two periods with nothing new the last frame is repeated,
+//! One thread. A frame is encoded as soon as the system delivers it, at most one per frame period (a faster
+//! monitor's extra frames are skipped); after `repeat_after` with nothing new the last frame is repeated,
 //! so the goggles keep getting a stream on a still screen. Each frame is sent at once if flow control allows.
-//! PC delay: from Windows handing us the frame to the end of its USB write (tick wait, conversion,
-//! encoding, USB). "vs monitor": from the frame's own timestamp, roughly when the monitor shows it, to
-//! the same point; negative when the goggles get the frame before the monitor shows it.
-use crate::capture::{Capture, Source, find_window, monitor, qpc_100ns, window_title};
-use crate::convert::Converter;
-use crate::encoder::{Encoder, Pick};
+//! PC delay: from the system handing us the frame to the end of its USB write (tick wait, conversion,
+//! encoding, USB). "vs monitor" (Windows): from the frame's own timestamp, roughly when the monitor shows
+//! it, to the same point; negative when the goggles get the frame before the monitor shows it.
+#[cfg(windows)]
+use crate::capture::{Source, find_window, monitor, window_title};
+use crate::clock::now_100ns;
+#[cfg(windows)]
+use crate::encoder::Pick;
+#[cfg(windows)]
 use crate::nvenc::EncoderSettings;
-use crate::{d3d, usb};
+#[cfg(windows)]
+use crate::usb;
+#[cfg(windows)]
+use crate::win_path::WinPath;
 use goggles::duml::MAX_FRAME;
 use goggles::flow::FlowControl;
 use goggles::h264::{app_layout, is_idr_au};
@@ -37,6 +43,36 @@ pub struct Status {
     pub encoder: String,
     /// Frames dropped in the last second as too big for the goggles.
     pub oversize: u32,
+    /// The source went away for good (Linux: the window closed, or sharing stopped); the run ended.
+    pub closed: bool,
+}
+
+/// When a frame path's newest frame was handed to us, on `clock::now_100ns`.
+pub struct FrameTimes {
+    pub arrived_100ns: i64,
+    /// The frame's own timestamp, roughly when the monitor shows it (Windows only).
+    pub shown_100ns: Option<i64>,
+}
+
+/// Capture -> scale into the encoder's 1920x1080 input -> encode, per system.
+pub trait FramePath {
+    /// Takes the newest new frame and scales it into the encoder's input. None: nothing new.
+    fn latest(&mut self) -> Result<Option<FrameTimes>, String>;
+    /// Waits up to `timeout` for a new frame.
+    fn wait_frame(&mut self, timeout: Duration);
+    /// Encodes the input `latest` last filled (again, for a repeat).
+    fn encode(&mut self, force_idr: bool) -> Result<Vec<u8>, String>;
+    fn encoder_name(&self) -> String;
+    /// Some(why) once the source is gone for good (Linux: window closed, sharing stopped).
+    fn gone(&self) -> Option<String> {
+        None
+    }
+}
+
+/// How long to wait for a new frame before repeating the last one. Two periods collided with GNOME's
+/// 10/20 ms delivery and held one new frame in five back by 10 ms (NOTES 2026-12-06), so at least 45 ms.
+pub fn repeat_after(period: Duration) -> Duration {
+    (2 * period).max(Duration::from_millis(45))
 }
 
 /// How the app stops the loop and reads its status.
@@ -50,12 +86,15 @@ pub struct Control {
 
 #[derive(Debug)]
 pub struct Options {
+    #[cfg(windows)]
     pub window: Option<String>,
+    #[cfg(windows)]
     pub monitor: usize,
     pub fps: u32,
     pub kbps: u32,
     pub seconds: Option<f64>,
     pub trace: Option<String>,
+    #[cfg(windows)]
     pub encoder: Pick,
     /// Fill the goggles' screen, cutting the source's edges, instead of black bars.
     pub fill: bool,
@@ -131,8 +170,14 @@ struct Stats {
 impl Stats {
     fn line(&mut self, secs: f64, failed: u64) -> String {
         let avg = if self.sent > 0 { self.bytes as f64 / self.sent as f64 } else { 0.0 };
+        // Linux frames carry no "shown at" time
+        let vs_monitor = if self.vs_monitor.is_empty() {
+            String::new()
+        } else {
+            format!(" | vs monitor p50 {:.1} ms", percentile(&mut self.vs_monitor, 50.0))
+        };
         format!(
-            "{:5.1} fps sent | new {} repeat {} dropped {} oversize {} | avg {:.1} KB max {:.1} KB | PC delay p50 {:.1} p99 {:.1} max {:.1} ms | vs monitor p50 {:.1} ms | IDR requests {} failed {}",
+            "{:5.1} fps sent | new {} repeat {} dropped {} oversize {} | avg {:.1} KB max {:.1} KB | PC delay p50 {:.1} p99 {:.1} max {:.1} ms{vs_monitor} | IDR requests {} failed {}",
             self.sent as f64 / secs,
             self.new,
             self.repeat,
@@ -143,7 +188,6 @@ impl Stats {
             percentile(&mut self.delays, 50.0),
             percentile(&mut self.delays, 99.0),
             percentile(&mut self.delays, 100.0),
-            percentile(&mut self.vs_monitor, 50.0),
             self.idr_requests,
             failed,
         )
@@ -167,8 +211,9 @@ fn trace_writer(path: &str) -> Result<SyncSender<String>, String> {
 
 /// The command line: finds the window or monitor in `o`, then streams until `o.seconds` pass or
 /// `ctrl.stop` is set.
+#[cfg(windows)]
 pub fn run(o: Options, ctrl: &Control) -> Result<(), String> {
-    d3d::init_process();
+    crate::d3d::init_process();
     let (source, what) = match &o.window {
         Some(title) => {
             let hwnd = find_window(title).ok_or(format!("no visible window titled like {title:?}"))?;
@@ -182,14 +227,16 @@ pub fn run(o: Options, ctrl: &Control) -> Result<(), String> {
 
 /// Streams `source` to the goggles of `session` (kept by the caller across sources) until `o.seconds`
 /// pass or `ctrl.stop` is set.
+#[cfg(windows)]
 pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, session: &mut Session) -> Result<(), String> {
-    d3d::init_process();
-    let device = d3d::create_device().map_err(|e| format!("no Direct3D 11 GPU: {e}"))?;
-    let mut capture = Capture::start(&device, source)?;
-    let mut converter = Converter::new(&device)?;
-    converter.fill = o.fill;
-    let mut encoder = Encoder::open(&device, EncoderSettings { fps: o.fps, kbps: o.kbps }, o.encoder)?;
-    let encoder_name = encoder.name();
+    let mut path = WinPath::new(source, o.fill, EncoderSettings { fps: o.fps, kbps: o.kbps }, o.encoder)?;
+    run_path(&mut path, what, o, ctrl, session)
+}
+
+/// Streams `path`'s frames to the goggles of `session` until `o.seconds` pass, `ctrl.stop` or
+/// `ctrl.restart` is set, or the source is gone (`Status.closed`).
+pub fn run_path(path: &mut dyn FramePath, what: String, o: &Options, ctrl: &Control, session: &mut Session) -> Result<(), String> {
+    let encoder_name = path.encoder_name();
     out!("encoder: {encoder_name}");
     let mut flow = FlowControl::new(Duration::from_secs(1));
     let trace = o.trace.as_deref().map(trace_writer).transpose()?;
@@ -198,10 +245,10 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
 
     let period = Duration::from_secs_f64(1.0 / o.fps as f64);
     let start = Instant::now();
-    let repeat_after = 2 * period;
+    let repeat_after = repeat_after(period);
     let (mut last_encode, mut last_stat) = (start, start);
-    let mut nv12 = None; // the last converted frame, repeated when nothing new arrives
-    let (mut arrived_at, mut shown_at) = (0, 0);
+    let mut have_frame = false; // the path holds a frame to repeat when nothing new arrives
+    let (mut arrived_at, mut shown_at) = (0, None);
     let (mut force_idr, mut was_ready) = (true, false);
     let (mut ready_since, mut last_idr) = (Instant::now(), Instant::now());
     let mut stats = Stats::default();
@@ -220,10 +267,11 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
         let mut new = false;
         let mut picked_at = 0;
         loop {
-            if let Some(f) = capture.latest()? {
-                picked_at = qpc_100ns();
-                nv12 = Some(converter.convert(f.texture, f.width, f.height)?.clone());
-                (arrived_at, shown_at) = (f.arrived_100ns, f.time_100ns);
+            let asked_at = now_100ns();
+            if let Some(f) = path.latest()? {
+                picked_at = asked_at;
+                (arrived_at, shown_at) = (f.arrived_100ns, f.shown_100ns);
+                have_frame = true;
                 new = true;
                 if warned_no_picture {
                     ctrl.status.lock().unwrap().error = None; // the hint is answered: a picture came
@@ -231,11 +279,14 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
                 break;
             }
             match repeat_at.checked_duration_since(Instant::now()) {
-                Some(left) => {
-                    capture.wait_frame(left);
-                }
+                Some(left) => path.wait_frame(left),
                 None => break,
             }
+        }
+        if let Some(why) = path.gone() {
+            out!("{why}");
+            ctrl.status.lock().unwrap().closed = true;
+            return Ok(());
         }
         let now = Instant::now();
         last_encode = next_slot(last_encode, now, period);
@@ -265,17 +316,17 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
             stats.idr_requests += 1;
         }
 
-        if nv12.is_none() && !warned_no_picture && start.elapsed() > Duration::from_secs(2) {
+        if !have_frame && !warned_no_picture && start.elapsed() > Duration::from_secs(2) {
             let msg = no_picture_hint(&what);
             out!("{msg}");
             ctrl.status.lock().unwrap().error = Some(msg);
             warned_no_picture = true;
         }
         // nothing is encoded while the goggles aren't ready: no GPU work for nobody; ready starts with an IDR
-        if let (true, Some(frame)) = (ready, &nv12) {
-            let encode_start = qpc_100ns();
-            let au = app_layout(&encoder.encode(frame, force_idr)?);
-            let encoded_at = qpc_100ns();
+        if ready && have_frame {
+            let encode_start = now_100ns();
+            let au = app_layout(&path.encode(force_idr)?);
+            let encoded_at = now_100ns();
             force_idr = false;
             let (idr, fits) = (is_idr_au(&au), au.len() <= MAX_FRAME);
             if idr {
@@ -296,11 +347,11 @@ pub fn run_source(source: Source, what: String, o: &Options, ctrl: &Control, ses
                 }
                 let t_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
                 session.send_au(&au, t_ms)?;
-                let done = qpc_100ns();
+                let done = now_100ns();
                 stages = Some((picked_at - arrived_at, encode_start - picked_at, encoded_at - encode_start, done - encoded_at));
                 if new {
                     delay = Some((done - arrived_at) as f64 / 10_000.0);
-                    vs_monitor = Some((done - shown_at) as f64 / 10_000.0);
+                    vs_monitor = shown_at.map(|s| (done - s) as f64 / 10_000.0);
                 }
                 stats.sent += 1;
                 stats.bytes += au.len();
@@ -392,6 +443,15 @@ mod tests {
         assert!(no_picture_hint("window \"Liftoff\"").contains("is it minimized?"));
         let screen = no_picture_hint("Whole screen 1 (1920×1080)");
         assert!(!screen.contains("minimized"), "{screen}");
+    }
+
+    #[test]
+    fn repeats_wait_past_a_late_frame() {
+        // GNOME delivers 10/20 ms apart; a repeat at 20 ms pushed new frames back (NOTES 2026-12-06)
+        let ms = Duration::from_millis;
+        assert_eq!(repeat_after(ms(10)), ms(45));
+        let slow = Duration::from_secs_f64(1.0 / 20.0);
+        assert_eq!(repeat_after(slow), 2 * slow, "two periods when that is longer");
     }
 
     #[test]
