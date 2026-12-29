@@ -50,8 +50,13 @@ windows = { version = "0.101", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "screencast"] }
+drm = "0.15"
 glow = "0.17" # the version eframe uses
 khronos-egl = { version = "6", features = ["dynamic"] }
+libc = "0.2"
+pipewire = { version = "0.10", features = ["v1_0_0"] }
+pollster = "0.4"
 
 [build-dependencies]
 embed-resource = "3"

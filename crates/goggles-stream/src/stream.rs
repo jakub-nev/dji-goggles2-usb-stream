@@ -11,9 +11,9 @@ use crate::capture::{Source, find_window, monitor, window_title};
 use crate::clock::now_100ns;
 #[cfg(windows)]
 use crate::encoder::Pick;
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+use crate::linux_path::LinuxPath;
 use crate::nvenc::EncoderSettings;
-#[cfg(windows)]
 use crate::usb;
 #[cfg(windows)]
 use crate::win_path::WinPath;
@@ -60,6 +60,11 @@ pub trait FramePath {
     fn latest(&mut self) -> Result<Option<FrameTimes>, String>;
     /// Waits up to `timeout` for a new frame.
     fn wait_frame(&mut self, timeout: Duration);
+    /// Waits out the rest of a frame period. Linux takes frames in meanwhile: they are stamped, and older
+    /// ones handed back, when they come.
+    fn idle(&mut self, time: Duration) {
+        std::thread::sleep(time);
+    }
     /// Encodes the input `latest` last filled (again, for a repeat).
     fn encode(&mut self, force_idr: bool) -> Result<Vec<u8>, String>;
     fn encoder_name(&self) -> String;
@@ -225,6 +230,16 @@ pub fn run(o: Options, ctrl: &Control) -> Result<(), String> {
     run_source(source, what, &o, ctrl, &mut session)
 }
 
+/// The command line: the desktop's dialog, then streams what was picked until `o.seconds` pass, `ctrl.stop`
+/// is set, or it goes away.
+#[cfg(target_os = "linux")]
+pub fn run(o: Options, ctrl: &Control) -> Result<(), String> {
+    let picked = crate::portal::open(None)?;
+    let mut path = LinuxPath::new(&picked, EncoderSettings { fps: o.fps, kbps: o.kbps }, o.fill)?;
+    let mut session = Session::new(Box::new(usb::open_goggles));
+    run_path(&mut path, picked.label().into(), &o, ctrl, &mut session)
+}
+
 /// Streams `source` to the goggles of `session` (kept by the caller across sources) until `o.seconds`
 /// pass or `ctrl.stop` is set.
 #[cfg(windows)]
@@ -260,7 +275,7 @@ pub fn run_path(path: &mut dyn FramePath, what: String, o: &Options, ctrl: &Cont
     {
         // at most one frame per period
         if let Some(wait) = (last_encode + period).checked_duration_since(Instant::now()) {
-            std::thread::sleep(wait);
+            path.idle(wait);
         }
         // then the newest frame as soon as there is one, or the last one again at repeat_at
         let repeat_at = last_encode + repeat_after;
@@ -279,8 +294,8 @@ pub fn run_path(path: &mut dyn FramePath, what: String, o: &Options, ctrl: &Cont
                 break;
             }
             match repeat_at.checked_duration_since(Instant::now()) {
-                Some(left) => path.wait_frame(left),
-                None => break,
+                Some(left) if path.gone().is_none() => path.wait_frame(left),
+                _ => break,
             }
         }
         if let Some(why) = path.gone() {
